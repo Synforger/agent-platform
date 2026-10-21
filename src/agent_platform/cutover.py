@@ -42,10 +42,11 @@ def plan(manifest: Manifest, platform: Platform) -> list[Step]:
     person = _read_toml(platform.root / PLAN_FILE)
     labels = [service.label for service in manifest.services]
     steps = [Step(f"stop:{label}", "stop", {"label": label}) for label in labels]
-    for move in person.get("move", []):
-        steps.append(Step(f"move:{move['from']}", "move", move))
+    # Copies first: a copy may read from inside a checkout that a move then takes away.
     for copy in person.get("copy", []):
         steps.append(Step(f"copy:{copy['from']}", "copy", copy))
+    for move in person.get("move", []):
+        steps.append(Step(f"move:{move['from']}", "move", move))
     for move in person.get("move", []):
         for config_dir in person.get("claude_config_dirs", []):
             steps.append(Step(f"claude-projects:{config_dir}:{move['from']}", "claude_projects",

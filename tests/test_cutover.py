@@ -23,6 +23,10 @@ link_back = true
 from = "~/old-state/data"
 to = "state/tool/data"
 
+[[copy]]
+from = "~/body/CLAUDE.md"
+to = "state/tool/body-notes.md"
+
 [[rewrite]]
 file = "state/tool/data/bindings.json"
 replace = [["{key:{home}/body}", "{key:{root}/agents/body}"]]
@@ -92,6 +96,7 @@ def test_cutover_switches_everything_and_rollback_restores_the_home(switched: tu
     cutover.cutover(manifest, platform, launchctl=str(fake))
 
     assert (platform.root / "agents/body/CLAUDE.md").read_text() == "body\n"
+    assert (platform.root / "state/tool/body-notes.md").read_text() == "body\n"
     assert (home / "body").is_symlink() and (home / "body").resolve() == (platform.root / "agents/body").resolve()
     projects = sorted(p.name for p in (home / ".claude/projects").iterdir())
     assert projects == sorted(["-elsewhere", new_key, new_key + "-projects-x"])
