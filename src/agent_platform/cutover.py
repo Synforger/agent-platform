@@ -133,20 +133,20 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
         source, target = platform.in_home(detail["from"]), platform.root / detail["to"]
         if target.exists():
             raise CutoverError(f"{step.id}: {target} already exists")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        made = _make_parents(target.parent)
         source.rename(target)
         if detail.get("link_back"):
             source.symlink_to(target)
-        return {"from": str(source), "to": str(target), "link_back": bool(detail.get("link_back"))}
+        return {"from": str(source), "to": str(target), "link_back": bool(detail.get("link_back")), "made": made}
     if step.kind == "copy":
         source, target = platform.in_home(detail["from"]), platform.root / detail["to"]
         if not source.exists():
             raise CutoverError(f"{step.id}: {source} does not exist")
         if target.exists():
             raise CutoverError(f"{step.id}: {target} already exists")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        made = _make_parents(target.parent)
         _copy(source, target)
-        return {"to": str(target)}
+        return {"to": str(target), "made": made}
     if step.kind == "claude_projects":
         return {"renamed": _rename_claude_projects(platform, detail)}
     if step.kind == "rewrite":
@@ -160,21 +160,21 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
     if step.kind == "append":
         path = _resolve(platform, detail["file"])
         backup = _backup(platform, step.id, path) if path.exists() else None
-        path.parent.mkdir(parents=True, exist_ok=True)
+        made = _make_parents(path.parent)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(_fill(platform, detail["text"]).rstrip("\n") + "\n")
-        return {"file": str(path), "backup": backup}
+        return {"file": str(path), "backup": backup, "made": made}
     if step.kind in {"link", "install"}:
         target = Path(detail["at"] if step.kind == "link" else detail["to"])
         backup = _backup(platform, step.id, target) if target.exists() or target.is_symlink() else None
-        target.parent.mkdir(parents=True, exist_ok=True)
+        made = _make_parents(target.parent)
         if target.exists() or target.is_symlink():
             target.unlink() if not target.is_dir() or target.is_symlink() else shutil.rmtree(target)
         if step.kind == "link":
             target.symlink_to(detail["to"])
         else:
             shutil.copy2(detail["from"], target)
-        return {"file": str(target), "backup": backup}
+        return {"file": str(target), "backup": backup, "made": made}
     if step.kind == "run":
         done = subprocess.run(_fill(platform, detail["command"]), shell=True, capture_output=True, text=True)
         if done.returncode != 0:
@@ -212,6 +212,9 @@ def _undo(entry: dict, platform: Platform, launchctl: str) -> None:
             backup.rename(target)
     elif kind == "run" and undo.get("undo"):
         subprocess.run(_fill(platform, undo["undo"]), shell=True, check=False)
+    for folder in reversed(undo.get("made", [])):
+        if Path(folder).is_dir() and not any(Path(folder).iterdir()):
+            Path(folder).rmdir()
 
 
 def _rename_claude_projects(platform: Platform, detail: dict) -> list[tuple[str, str]]:
@@ -254,6 +257,17 @@ def _launchctl(launchctl: str, verb: str, label: str, platform: Platform, missin
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode != 0 and not missing_ok:
         raise CutoverError(f"{verb} {label}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
+
+
+def _make_parents(folder: Path) -> list[str]:
+    """Create `folder` and any missing parents; return the ones created, outermost first."""
+    missing = []
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
+    for path in reversed(missing):
+        path.mkdir()
+    return [str(path) for path in reversed(missing)]
 
 
 def _copy(source: Path, target: Path) -> None:

@@ -76,7 +76,7 @@ def switched(made_up: tuple[Path, Platform]) -> tuple[Platform, object, Path]:
 
 
 def _snapshot(path: Path) -> dict[str, str]:
-    """Every file and link under `path`, with its content or target."""
+    """Every file, link and folder under `path`, with its content or target."""
     seen = {}
     for item in sorted(path.rglob("*")):
         relative = str(item.relative_to(path))
@@ -84,6 +84,8 @@ def _snapshot(path: Path) -> dict[str, str]:
             seen[relative] = "-> " + os.readlink(item)
         elif item.is_file():
             seen[relative] = item.read_text(errors="replace")
+        else:
+            seen[relative] = "folder"
     return seen
 
 
