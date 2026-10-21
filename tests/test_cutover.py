@@ -31,6 +31,10 @@ replace = [["{key:{home}/body}", "{key:{root}/agents/body}"]]
 file = "~/.zshrc"
 replace = [["cd ~/body", "cd {root}/agents/body"]]
 
+[[append]]
+file = "~/.zshrc"
+text = "export AGENT_PLATFORM_ROOT={root}"
+
 [[run]]
 name = "settings"
 command = "test ! -e {root}/state/refuse && echo applied > {root}/state/settings.txt"
@@ -94,6 +98,7 @@ def test_cutover_switches_everything_and_rollback_restores_the_home(switched: tu
     bindings = json.loads((platform.root / "state/tool/data/bindings.json").read_text())
     assert bindings["jsonl_path"].endswith(f"/{new_key}/s.jsonl")
     assert f"cd {platform.root}/agents/body" in (home / ".zshrc").read_text()
+    assert (home / ".zshrc").read_text().endswith(f"export AGENT_PLATFORM_ROOT={platform.root}\n")
     assert os.readlink(home / ".local/bin/linked") == str(platform.root / "tools/tool/bin/tool")
     assert (home / "Library/LaunchAgents/com.example.tool.plist").is_file()
     assert "uv" in (home / ".local/bin/tool").read_text()

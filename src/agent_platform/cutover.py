@@ -52,6 +52,8 @@ def plan(manifest: Manifest, platform: Platform) -> list[Step]:
                               {"config_dir": config_dir, "from": move["from"], "to": move["to"]}))
     for rewrite in person.get("rewrite", []):
         steps.append(Step(f"rewrite:{rewrite['file']}", "rewrite", rewrite))
+    for append in person.get("append", []):
+        steps.append(Step(f"append:{append['file']}", "append", append))
     staged = platform.staged_dir()
     links_file = staged / "links.json"
     for link in json.loads(links_file.read_text(encoding="utf-8")) if links_file.is_file() else []:
@@ -142,10 +144,7 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
         if target.exists():
             raise CutoverError(f"{step.id}: {target} already exists")
         target.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, target, symlinks=True)
-        else:
-            shutil.copy2(source, target)
+        _copy(source, target)
         return {"to": str(target)}
     if step.kind == "claude_projects":
         return {"renamed": _rename_claude_projects(platform, detail)}
@@ -156,6 +155,13 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
         for old, new in detail["replace"]:
             text = text.replace(_fill(platform, old), _fill(platform, new))
         path.write_text(text, encoding="utf-8")
+        return {"file": str(path), "backup": backup}
+    if step.kind == "append":
+        path = _resolve(platform, detail["file"])
+        backup = _backup(platform, step.id, path) if path.exists() else None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(_fill(platform, detail["text"]).rstrip("\n") + "\n")
         return {"file": str(path), "backup": backup}
     if step.kind in {"link", "install"}:
         target = Path(detail["at"] if step.kind == "link" else detail["to"])
@@ -194,7 +200,7 @@ def _undo(entry: dict, platform: Platform, launchctl: str) -> None:
     elif kind == "claude_projects":
         for old, new in reversed(undo["renamed"]):
             Path(new).rename(old)
-    elif kind in {"rewrite", "link", "install"}:
+    elif kind in {"rewrite", "append", "link", "install"}:
         target = Path(undo["file"])
         if target.is_symlink() or target.is_file():
             target.unlink()
@@ -247,6 +253,19 @@ def _launchctl(launchctl: str, verb: str, label: str, platform: Platform, missin
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode != 0 and not missing_ok:
         raise CutoverError(f"{verb} {label}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
+
+
+def _copy(source: Path, target: Path) -> None:
+    """Copy a file or folder; on macOS as an APFS clone, which shares the blocks and takes no time."""
+    clone = subprocess.run(["cp", "-c", "-R", "-P", "-p", str(source), str(target)], capture_output=True)
+    if clone.returncode == 0:
+        return
+    if target.exists():
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+    if source.is_dir():
+        shutil.copytree(source, target, symlinks=True)
+    else:
+        shutil.copy2(source, target)
 
 
 def _backup(platform: Platform, step_id: str, path: Path) -> str:
