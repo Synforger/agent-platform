@@ -1,0 +1,59 @@
+# The platform's folders and the contract every tool follows.
+#
+# A tool given AGENT_PLATFORM_ROOT builds its own paths as <root>/<role>/<tool>/ for each role below.
+# Without it, a tool keeps its own defaults (XDG), so nothing changes for a tool used outside a platform.
+
+version = 1
+
+# Top-level folders, in the order they are created.
+folders = ["manifest", "tools", "agents", "config", "secrets", "state", "references", "envs", "cache"]
+
+# Roles a tool may own a folder in: <root>/<role>/<tool>/.
+roles = ["config", "secrets", "state", "references", "cache"]
+
+# Where a tool's environment lives: <root>/envs/<tool>/ (uv's project environment).
+envs = "envs"
+
+# What `platform build` stages and `platform cutover` installs, relative to the user's home.
+# `to` is relative to the platform root. A link replaces whatever is at `at` (the old one is kept for rollback).
+[[link]]
+at = ".local/bin/gh"
+to = "tools/guard-dispatcher/gh-shim/gh-guard.sh"
+
+[[link]]
+at = ".git-hooks/agent-hooks"
+to = "tools/guard-dispatcher/agent-hooks"
+
+[[link]]
+at = ".git-hooks/commit-msg"
+to = "tools/guard-dispatcher/git-hooks/commit-msg"
+
+[[link]]
+at = ".git-hooks/doctor.sh"
+to = "tools/guard-dispatcher/scripts/doctor.sh"
+
+[[link]]
+at = ".git-hooks/lib"
+to = "tools/guard-dispatcher/git-hooks/lib"
+
+[[link]]
+at = ".git-hooks/pre-commit"
+to = "tools/guard-dispatcher/git-hooks/pre-commit"
+
+[[link]]
+at = ".git-hooks/pre-push"
+to = "tools/guard-dispatcher/git-hooks/pre-push"
+
+[[link]]
+at = ".git-hooks/scanners"
+to = "tools/guard-dispatcher/scanners"
+
+[[link]]
+at = ".git-hooks/scripts"
+to = "tools/guard-dispatcher/scripts"
+
+# Commands written as small scripts into ~/.local/bin: each runs a tool's entry point in the tool's environment.
+[[command]]
+name = "pptx-agent-maker"
+tool = "pptx-agent-maker"
+run = ["pptx-agent-maker"]

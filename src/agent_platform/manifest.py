@@ -1,0 +1,96 @@
+"""Load the platform's manifest files (layout.toml, repos.toml, services.toml) into plain values.
+
+Called by the command entry (cli.py) and by the tests; nothing here writes.
+"""
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class RepoEntry:
+    """One repository the platform holds."""
+
+    name: str
+    url: str
+    path: str
+    branch: str
+    env: bool = False
+    adopt: str | None = None
+
+
+@dataclass(frozen=True)
+class LinkEntry:
+    """A link in the user's home that points into the platform."""
+
+    at: str
+    to: str
+
+
+@dataclass(frozen=True)
+class CommandEntry:
+    """A command written into ~/.local/bin that runs a tool's entry point in the tool's environment."""
+
+    name: str
+    tool: str
+    run: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ServiceEntry:
+    """A resident service, rendered into a launchd plist."""
+
+    label: str
+    tool: str
+    working_directory: str
+    program: tuple[str, ...]
+    logs: str
+    keep_alive: bool
+    calendar: dict[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class Manifest:
+    """Everything the manifest files declare."""
+
+    folders: tuple[str, ...]
+    roles: tuple[str, ...]
+    envs: str
+    repos: tuple[RepoEntry, ...]
+    links: tuple[LinkEntry, ...] = field(default_factory=tuple)
+    commands: tuple[CommandEntry, ...] = field(default_factory=tuple)
+    services: tuple[ServiceEntry, ...] = field(default_factory=tuple)
+
+
+def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
+    """Read the manifest files in `manifest_dir`, adding the person's own repos and services from `personal_dir`.
+
+    The person's files (<root>/config/platform/repos.toml and services.toml) hold what is not part of the
+    product: agents' bodies and tools kept only on that machine.
+    """
+    layout = _read(manifest_dir / "layout.toml")
+    repos = _entries("repo", manifest_dir / "repos.toml", personal_dir and personal_dir / "repos.toml")
+    services = _entries("service", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")
+    return Manifest(
+        folders=tuple(layout["folders"]),
+        roles=tuple(layout["roles"]),
+        envs=layout["envs"],
+        repos=tuple(RepoEntry(**entry) for entry in repos),
+        links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
+        commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
+                       for entry in layout.get("command", [])),
+        services=tuple(ServiceEntry(**{**entry, "program": tuple(entry["program"])}) for entry in services),
+    )
+
+
+def _entries(key: str, *paths: Path | None) -> list[dict]:
+    """The `[[key]]` tables of every given file, in order (missing files add nothing)."""
+    return [entry for path in paths if path for entry in _read(path).get(key, [])]
+
+
+def _read(path: Path) -> dict:
+    """One TOML file as a dict (an absent file reads as empty)."""
+    if not path.is_file():
+        return {}
+    with path.open("rb") as handle:
+        return tomllib.load(handle)

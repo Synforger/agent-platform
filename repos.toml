@@ -1,0 +1,54 @@
+# What lives in the platform, and where.
+#
+# path   where the repository sits, relative to the platform root
+# branch the branch the running copy follows (edits happen in worktrees and reach it by merge)
+# env    true when the tool runs in its own environment, built by uv at <root>/envs/<name>/
+# adopt  an existing checkout that `platform cutover` moves into place instead of cloning (on a machine
+#        that already has one); `platform build` leaves the path empty for it
+#
+# A person's own repositories (agents' bodies, tools kept only on their machine) go in
+# <root>/config/platform/repos.toml in the same form; `platform` reads both.
+
+[[repo]]
+name = "claude-pwa-client"
+url = "git@github.com:Synforger/claude-pwa-client.git"
+path = "tools/claude-pwa-client"
+branch = "develop"
+env = true
+
+[[repo]]
+name = "guard-dispatcher"
+url = "git@github.com:Synforger/guard-dispatcher.git"
+path = "tools/guard-dispatcher"
+branch = "develop"
+
+[[repo]]
+name = "pptx-agent-maker"
+url = "git@github.com:Synforger/pptx-agent-maker.git"
+path = "tools/pptx-agent-maker"
+branch = "develop"
+env = true
+
+[[repo]]
+name = "agent-template"
+url = "git@github.com:Synforger/agent-template.git"
+path = "tools/agent-template"
+branch = "develop"
+
+[[repo]]
+name = "personal-template"
+url = "git@github.com:Synforger/personal-template.git"
+path = "tools/personal-template"
+branch = "develop"
+
+[[repo]]
+name = "claude-code-statusline"
+url = "git@github.com:Synforger/claude-code-statusline.git"
+path = "tools/claude-code-statusline"
+branch = "develop"
+
+[[repo]]
+name = "manifest"
+url = "git@github.com:Synforger/agent-platform.git"
+path = "manifest"
+branch = "main"

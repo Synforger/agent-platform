@@ -1,0 +1,30 @@
+# The resident services, rendered into launchd plists by `platform build` and installed by `platform cutover`.
+#
+# {root} is the platform root, {home} the user's home and {uv} the uv found on PATH at build time. Every service gets AGENT_PLATFORM_ROOT, and a tool
+# with an environment also gets UV_PROJECT_ENVIRONMENT. Labels match the ones installed before the platform,
+# so a cutover replaces each service in place. A person's own services go in <root>/config/platform/services.toml.
+
+[[service]]
+label = "com.claudepwa.backend"
+tool = "claude-pwa-client"
+working_directory = "{root}/tools/claude-pwa-client"
+program = ["{uv}", "run", "--project", "{root}/tools/claude-pwa-client", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8766"]
+logs = "{root}/state/claude-pwa-client/logs/backend"
+keep_alive = true
+
+[[service]]
+label = "com.synforger.pptx-live-preview"
+tool = "pptx-agent-maker"
+working_directory = "{root}/tools/pptx-agent-maker"
+program = ["{uv}", "run", "--project", "{root}/tools/pptx-agent-maker", "pptx-agent-maker", "preview", "--port", "18096", "--no-open"]
+logs = "{root}/state/pptx-agent-maker/logs/preview"
+keep_alive = true
+
+[[service]]
+label = "com.guard-dispatcher.weekly-audit"
+tool = "guard"
+working_directory = "{home}"
+program = ["/bin/bash", "{root}/tools/guard-dispatcher/scripts/weekly-audit.sh"]
+logs = "{root}/state/guard/audit/launchd-weekly-audit"
+keep_alive = false
+calendar = { Weekday = 0, Hour = 0, Minute = 0 }

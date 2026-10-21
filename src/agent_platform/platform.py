@@ -1,0 +1,42 @@
+"""Where things are in one platform: the root, the user's home, and the paths built from them.
+
+Used by build, render, check and the cutover; it computes paths only and touches no file.
+"""
+from dataclasses import dataclass
+from pathlib import Path
+
+from agent_platform.manifest import Manifest, RepoEntry
+
+STAGED = "state/platform/staged"
+
+
+@dataclass(frozen=True)
+class Platform:
+    """A platform root on a machine, with the home whose entry points lead into it."""
+
+    root: Path
+    home: Path
+
+    def repo_dir(self, repo: RepoEntry) -> Path:
+        """Where a repository sits in the platform."""
+        return self.root / repo.path
+
+    def env_dir(self, manifest: Manifest, tool: str) -> Path:
+        """A tool's environment folder."""
+        return self.root / manifest.envs / tool
+
+    def role_dir(self, role: str, tool: str) -> Path:
+        """A tool's folder for one role (config, state, ...)."""
+        return self.root / role / tool
+
+    def staged_dir(self) -> Path:
+        """Where `build` writes what `cutover` installs."""
+        return self.root / STAGED
+
+    def in_home(self, relative: str) -> Path:
+        """A path given relative to the user's home (a leading `~/` is accepted)."""
+        return self.home / relative.removeprefix("~/")
+
+    def expand(self, text: str, uv: str = "uv") -> str:
+        """Fill the {root}, {home} and {uv} placeholders of a manifest value."""
+        return text.replace("{root}", str(self.root)).replace("{home}", str(self.home)).replace("{uv}", uv)

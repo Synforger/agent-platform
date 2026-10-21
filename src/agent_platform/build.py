@@ -1,0 +1,123 @@
+"""Build a platform beside whatever runs now: folders, clones, environments, and the staged entry points.
+
+Called by `platform build`. It writes only under the platform root; the user's home is left as it is until
+`platform cutover` installs what is staged here.
+"""
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+from agent_platform import render
+from agent_platform.manifest import Manifest
+from agent_platform.platform import Platform
+
+CLONE_SETTINGS = "config/platform/clone.toml"
+
+
+class BuildError(RuntimeError):
+    """A step of the build failed; the message names the step and the item."""
+
+
+def build(manifest: Manifest, platform: Platform, *, envs: bool = True) -> list[str]:
+    """Run every build step and return one line per thing done."""
+    uv = shutil.which("uv") or "uv"
+    lines = make_folders(manifest, platform)
+    lines += clone_repos(manifest, platform)
+    if envs:
+        lines += sync_envs(manifest, platform, uv)
+    lines += stage(manifest, platform, uv)
+    return lines
+
+
+def make_folders(manifest: Manifest, platform: Platform) -> list[str]:
+    """Create the top-level folders."""
+    lines = []
+    for folder in manifest.folders:
+        path = platform.root / folder
+        if not path.is_dir():
+            path.mkdir(parents=True)
+            lines.append(f"folder  {folder}/")
+    return lines
+
+
+def clone_repos(manifest: Manifest, platform: Platform) -> list[str]:
+    """Clone every repository that is neither adopted nor already there."""
+    rewrites = _clone_rewrites(platform)
+    lines = []
+    for repo in manifest.repos:
+        target = platform.repo_dir(repo)
+        if repo.adopt or not repo.url:
+            lines.append(f"adopt   {repo.path} (moved in by cutover from {repo.adopt})")
+            continue
+        if (target / ".git").exists():
+            lines.append(f"present {repo.path}")
+            continue
+        if target.exists() and any(target.iterdir()):
+            raise BuildError(f"clone {repo.name}: {target} exists and is not a git checkout")
+        _run(["git", "clone", "-q", "-b", repo.branch, _rewrite(repo.url, rewrites), str(target)], f"clone {repo.name}")
+        lines.append(f"clone   {repo.path} ({repo.branch})")
+    return lines
+
+
+def sync_envs(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
+    """Build each tool's environment at <root>/envs/<tool>/ with uv."""
+    lines = []
+    for repo in manifest.repos:
+        if not repo.env or repo.adopt:
+            continue
+        project = platform.repo_dir(repo)
+        if not (project / "pyproject.toml").is_file():
+            raise BuildError(f"env {repo.name}: {project} has no pyproject.toml")
+        environment = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(platform.env_dir(manifest, repo.name))}
+        _run([uv, "sync", "-q", "--project", str(project)], f"env {repo.name}", environment)
+        lines.append(f"env     {manifest.envs}/{repo.name}/")
+    return lines
+
+
+def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
+    """Write the plists, command scripts and the link list that cutover installs."""
+    staged = platform.staged_dir()
+    (staged / "launchd").mkdir(parents=True, exist_ok=True)
+    (staged / "bin").mkdir(parents=True, exist_ok=True)
+    lines = []
+    for service in manifest.services:
+        path = staged / "launchd" / f"{service.label}.plist"
+        path.write_bytes(plistlib.dumps(render.plist(service, manifest, platform, uv)))
+        lines.append(f"staged  launchd/{path.name}")
+    for command in manifest.commands:
+        path = staged / "bin" / command.name
+        path.write_text(render.command_script(command, manifest, platform, uv), encoding="utf-8")
+        path.chmod(0o755)
+        lines.append(f"staged  bin/{command.name}")
+    links = [{"at": str(platform.in_home(link.at)), "to": str(platform.root / link.to)} for link in manifest.links]
+    (staged / "links.json").write_text(json.dumps(links, indent=2) + "\n", encoding="utf-8")
+    lines.append(f"staged  links.json ({len(links)} links)")
+    return lines
+
+
+def _clone_rewrites(platform: Platform) -> list[tuple[str, str]]:
+    """This machine's URL rewrites (e.g. an SSH host alias per account), from config/platform/clone.toml."""
+    path = platform.root / CLONE_SETTINGS
+    if not path.is_file():
+        return []
+    with path.open("rb") as handle:
+        return [(rule["from"], rule["to"]) for rule in tomllib.load(handle).get("rewrite", [])]
+
+
+def _rewrite(url: str, rewrites: list[tuple[str, str]]) -> str:
+    """Apply the first rewrite whose prefix matches."""
+    for prefix, replacement in rewrites:
+        if url.startswith(prefix):
+            return replacement + url[len(prefix):]
+    return url
+
+
+def _run(command: list[str], step: str, environment: dict[str, str] | None = None) -> None:
+    """Run one command and turn a failure into a BuildError naming the step."""
+    done = subprocess.run(command, capture_output=True, text=True, env=environment)
+    if done.returncode != 0:
+        raise BuildError(f"{step}: {' '.join(command)} exited {done.returncode}: {done.stderr.strip()[-500:]}")

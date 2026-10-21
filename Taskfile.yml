@@ -1,0 +1,12 @@
+version: "3"
+
+tasks:
+  test:
+    desc: Run the test suite in this repo's own environment
+    cmds:
+      - uv run -q pytest -q
+
+  ci:
+    desc: Every gate, the same entry locally and in CI
+    cmds:
+      - task: test

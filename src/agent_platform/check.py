@@ -1,0 +1,78 @@
+"""Check a built platform against its manifest and list what is missing or wrong.
+
+Called by `platform check`; it reads the platform and runs read-only git and Python probes.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+from agent_platform.manifest import Manifest
+from agent_platform.platform import Platform
+
+
+def check_build(manifest: Manifest, platform: Platform) -> list[str]:
+    """Every problem found, one line each (an empty list means the build is whole)."""
+    problems = []
+    problems += _folders(manifest, platform)
+    problems += _repos(manifest, platform)
+    problems += _envs(manifest, platform)
+    problems += _staged(manifest, platform)
+    return problems
+
+
+def _folders(manifest: Manifest, platform: Platform) -> list[str]:
+    """Top-level folders that are missing."""
+    return [f"folder missing: {folder}/" for folder in manifest.folders if not (platform.root / folder).is_dir()]
+
+
+def _repos(manifest: Manifest, platform: Platform) -> list[str]:
+    """Repositories that are missing or on another branch (adopted ones are checked after cutover)."""
+    problems = []
+    for repo in manifest.repos:
+        if repo.adopt or not repo.url:
+            continue
+        target = platform.repo_dir(repo)
+        if not (target / ".git").exists():
+            problems.append(f"repo missing: {repo.path}")
+            continue
+        branch = _git(target, "rev-parse", "--abbrev-ref", "HEAD")
+        if branch != repo.branch:
+            problems.append(f"repo on {branch or 'no branch'}, want {repo.branch}: {repo.path}")
+    return problems
+
+
+def _envs(manifest: Manifest, platform: Platform) -> list[str]:
+    """Environments whose Python does not start."""
+    problems = []
+    for repo in manifest.repos:
+        if not repo.env or repo.adopt:
+            continue
+        python = platform.env_dir(manifest, repo.name) / "bin" / "python"
+        done = subprocess.run([str(python), "-c", "pass"], capture_output=True) if python.exists() else None
+        if done is None or done.returncode != 0:
+            problems.append(f"env does not run: {manifest.envs}/{repo.name}/")
+    return problems
+
+
+def _staged(manifest: Manifest, platform: Platform) -> list[str]:
+    """Staged entry points that are missing, and links whose target is not in the platform."""
+    staged = platform.staged_dir()
+    problems = [f"staged plist missing: {service.label}" for service in manifest.services
+                if not (staged / "launchd" / f"{service.label}.plist").is_file()]
+    problems += [f"staged command missing: {command.name}" for command in manifest.commands
+                 if not (staged / "bin" / command.name).is_file()]
+    links_file = staged / "links.json"
+    if not links_file.is_file():
+        return problems + ["staged links.json missing"]
+    adopted = [platform.root / repo.path for repo in manifest.repos if repo.adopt]
+    for link in json.loads(links_file.read_text(encoding="utf-8")):
+        target = Path(link["to"])
+        if not target.exists() and not any(target.is_relative_to(path) for path in adopted):
+            problems.append(f"link target missing: {link['at']} -> {target}")
+    return problems
+
+
+def _git(repo: Path, *args: str) -> str:
+    """One git query's output (empty on failure)."""
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
