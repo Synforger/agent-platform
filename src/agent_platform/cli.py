@@ -1,4 +1,4 @@
-"""The `platform` command: read the arguments and call build or check.
+"""The `platform` command: read the arguments and call build, check, cutover or rollback.
 
 Called by bin/platform. Exit status 0 when the step finished clean, 1 when it found or hit a problem.
 """
@@ -9,6 +9,7 @@ from pathlib import Path
 
 from agent_platform import build as build_step
 from agent_platform import check as check_step
+from agent_platform import cutover as cutover_step
 from agent_platform.manifest import load
 from agent_platform.platform import Platform
 
@@ -27,6 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     build_parser = commands.add_parser("build", help="create folders, clone, build environments, stage entry points")
     build_parser.add_argument("--no-envs", action="store_true", help="skip building the tools' environments")
     commands.add_parser("check", help="list what is missing or wrong in a built platform")
+    cutover_parser = commands.add_parser("cutover", help="switch this machine over to the built platform (resumes if stopped)")
+    cutover_parser.add_argument("--plan", action="store_true", help="print the steps and exit")
+    commands.add_parser("rollback", help="undo every cutover step done so far, newest first")
     args = parser.parse_args(argv)
 
     home = Path(args.home).expanduser() if args.home else Path.home()
@@ -42,8 +46,33 @@ def main(argv: list[str] | None = None) -> int:
             print(f"build failed: {error}", file=sys.stderr)
             return 1
         return 0
+    launchctl = os.environ.get("PLATFORM_LAUNCHCTL", "launchctl")
+    if args.command == "cutover":
+        if args.plan:
+            for step in cutover_step.plan(manifest, platform):
+                print(f"{step.kind:16} {step.id}")
+            return 0
+        reasons = cutover_step.blockers(manifest, platform)
+        if reasons:
+            for reason in reasons:
+                print(f"not starting: {reason}", file=sys.stderr)
+            return 1
+        return _report(lambda: cutover_step.cutover(manifest, platform, launchctl=launchctl), "cutover")
+    if args.command == "rollback":
+        return _report(lambda: cutover_step.rollback(platform, launchctl=launchctl), "rollback")
     problems = check_step.check_build(manifest, platform)
     for problem in problems:
         print(problem)
     print("check: clean" if not problems else f"check: {len(problems)} problem(s)")
     return 0 if not problems else 1
+
+
+def _report(run, name: str) -> int:
+    """Run a cutover or rollback, print its lines, and turn a failed step into exit status 1."""
+    try:
+        for line in run():
+            print(line)
+    except cutover_step.CutoverError as error:
+        print(f"{name} stopped: {error} (run it again to resume, or `platform rollback`)", file=sys.stderr)
+        return 1
+    return 0

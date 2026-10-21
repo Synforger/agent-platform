@@ -1,0 +1,141 @@
+"""Switch a made-up home over to a made-up platform, back again, and resume a cutover that stopped."""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from agent_platform import build, cutover
+from agent_platform.manifest import load
+from agent_platform.platform import Platform
+
+from conftest import git
+
+PERSON = """
+claude_config_dirs = ["~/.claude"]
+
+[[move]]
+from = "~/body"
+to = "agents/body"
+link_back = true
+
+[[copy]]
+from = "~/old-state/data"
+to = "state/tool/data"
+
+[[rewrite]]
+file = "state/tool/data/bindings.json"
+replace = [["{key:{home}/body}", "{key:{root}/agents/body}"]]
+
+[[rewrite]]
+file = "~/.zshrc"
+replace = [["cd ~/body", "cd {root}/agents/body"]]
+
+[[run]]
+name = "settings"
+command = "test ! -e {root}/state/refuse && echo applied > {root}/state/settings.txt"
+undo = "rm -f {root}/state/settings.txt"
+"""
+
+
+@pytest.fixture()
+def switched(made_up: tuple[Path, Platform]) -> tuple[Platform, object, Path]:
+    """A built platform and a home holding what the person's cutover moves, copies and rewrites."""
+    manifest_dir, platform = made_up
+    home = platform.home
+    body = home / "body"
+    (body / "projects/x").mkdir(parents=True)
+    (body / "CLAUDE.md").write_text("body\n")
+    git("init", "-q", cwd=body)
+    projects = home / ".claude/projects"
+    old_key = cutover.claude_key(body)
+    for name in (old_key, old_key + "-projects-x", "-elsewhere"):
+        (projects / name).mkdir(parents=True)
+        (projects / name / "s.jsonl").write_text("{}\n")
+    (home / "old-state/data").mkdir(parents=True)
+    (home / "old-state/data/bindings.json").write_text(json.dumps({"jsonl_path": f"{projects}/{old_key}/s.jsonl"}))
+    (home / ".zshrc").write_text("alias body='cd ~/body && ./start'\n")
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/tool").write_text("old tool\n")
+    (platform.root / "config/platform/cutover.toml").write_text(PERSON)
+    manifest = load(manifest_dir, platform.root / "config/platform")
+    build.build(manifest, platform, envs=False)
+    log = home.parent / "launchctl.log"
+    fake = home.parent / "launchctl"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
+    fake.chmod(0o755)
+    return platform, manifest, fake
+
+
+def _snapshot(path: Path) -> dict[str, str]:
+    """Every file and link under `path`, with its content or target."""
+    seen = {}
+    for item in sorted(path.rglob("*")):
+        relative = str(item.relative_to(path))
+        if item.is_symlink():
+            seen[relative] = "-> " + os.readlink(item)
+        elif item.is_file():
+            seen[relative] = item.read_text(errors="replace")
+    return seen
+
+
+def test_cutover_switches_everything_and_rollback_restores_the_home(switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    home = platform.home
+    before = _snapshot(home)
+    old_key, new_key = cutover.claude_key(home / "body"), cutover.claude_key(platform.root / "agents/body")
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    assert (platform.root / "agents/body/CLAUDE.md").read_text() == "body\n"
+    assert (home / "body").is_symlink() and (home / "body").resolve() == (platform.root / "agents/body").resolve()
+    projects = sorted(p.name for p in (home / ".claude/projects").iterdir())
+    assert projects == sorted(["-elsewhere", new_key, new_key + "-projects-x"])
+    bindings = json.loads((platform.root / "state/tool/data/bindings.json").read_text())
+    assert bindings["jsonl_path"].endswith(f"/{new_key}/s.jsonl")
+    assert f"cd {platform.root}/agents/body" in (home / ".zshrc").read_text()
+    assert os.readlink(home / ".local/bin/linked") == str(platform.root / "tools/tool/bin/tool")
+    assert (home / "Library/LaunchAgents/com.example.tool.plist").is_file()
+    assert "uv" in (home / ".local/bin/tool").read_text()
+    assert (platform.root / "state/settings.txt").read_text() == "applied\n"
+    calls = (home.parent / "launchctl.log").read_text().splitlines()
+    assert calls[0].startswith("bootout") and calls[-1].startswith("bootstrap")
+
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert _snapshot(home) == before
+    assert not (platform.root / "agents/body").exists()
+    assert not (platform.root / "state/tool/data").exists()
+    assert not (platform.root / "state/settings.txt").exists()
+    assert sorted(p.name for p in (home / ".claude/projects").iterdir()) == sorted(["-elsewhere", old_key, old_key + "-projects-x"])
+
+
+def test_a_stopped_cutover_resumes_where_it_stopped(switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    (platform.root / "state/refuse").write_text("")
+
+    with pytest.raises(cutover.CutoverError, match="run:settings"):
+        cutover.cutover(manifest, platform, launchctl=str(fake))
+    assert (platform.root / "agents/body").is_dir()
+
+    (platform.root / "state/refuse").unlink()
+    lines = cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    assert "done    move:~/body" in lines
+    assert any(line.endswith("run:settings") and not line.startswith("done") for line in lines)
+    assert (platform.root / "state/settings.txt").is_file()
+
+
+def test_cutover_refuses_to_move_onto_something_already_there(switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    (platform.root / "agents/body").mkdir(parents=True)
+
+    with pytest.raises(cutover.CutoverError, match="already exists"):
+        cutover.cutover(manifest, platform, launchctl=str(fake))
+    assert (platform.home / "body/CLAUDE.md").is_file()
+
+
+def test_claude_key_matches_the_folder_names_claude_code_uses() -> None:
+    assert cutover.claude_key(Path("/srv/work/body")) == "-srv-work-body"
+    assert cutover.claude_key(Path("/srv/agent-platform/agents/body")) == "-srv-agent-platform-agents-body"
+    assert cutover.claude_key(Path("/srv/x_y.z")) == "-srv-x-y-z"
