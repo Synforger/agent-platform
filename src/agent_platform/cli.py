@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check", help="list what is missing or wrong in a built platform")
     cutover_parser = commands.add_parser("cutover", help="switch this machine over to the built platform (resumes if stopped)")
     cutover_parser.add_argument("--plan", action="store_true", help="print the steps and exit")
+    cutover_parser.add_argument("--allow-pid", type=int, action="append", default=[],
+                                help="a Claude Code process that may keep running (the session driving the cutover)")
     commands.add_parser("rollback", help="undo every cutover step done so far, newest first")
     args = parser.parse_args(argv)
 
@@ -52,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
             for step in cutover_step.plan(manifest, platform):
                 print(f"{step.kind:16} {step.id}")
             return 0
-        reasons = cutover_step.blockers(manifest, platform)
+        reasons = cutover_step.blockers(manifest, platform, allowed_pids=frozenset(args.allow_pid))
         if reasons:
             for reason in reasons:
                 print(f"not starting: {reason}", file=sys.stderr)

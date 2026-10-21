@@ -72,17 +72,20 @@ def plan(manifest: Manifest, platform: Platform) -> list[Step]:
     return steps
 
 
-def blockers(manifest: Manifest, platform: Platform, *, process_names: tuple[str, ...] = ("claude",)) -> list[str]:
+def blockers(manifest: Manifest, platform: Platform, *, process_names: tuple[str, ...] = ("claude",),
+             allowed_pids: frozenset[int] = frozenset()) -> list[str]:
     """Reasons not to start a cutover now (an empty list means it may start).
 
     A running Claude Code keeps appending to its transcript by path, so it would write into the folder the
-    cutover renames; every session ends before the switch.
+    cutover renames; every session ends before the switch. `allowed_pids` names the sessions that drive the
+    cutover themselves and handle their own transcript afterwards.
     """
     problems = []
     for name in process_names:
         done = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True)
-        if done.stdout.strip():
-            problems.append(f"{name} is running (pid {' '.join(done.stdout.split())}): end every session first")
+        running = [pid for pid in done.stdout.split() if int(pid) not in allowed_pids]
+        if running:
+            problems.append(f"{name} is running (pid {' '.join(running)}): end every session first")
     if not (platform.staged_dir() / "links.json").is_file():
         problems.append("nothing is staged: run `platform build` first")
     return problems

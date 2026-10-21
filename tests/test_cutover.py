@@ -151,3 +151,16 @@ def test_claude_key_matches_the_folder_names_claude_code_uses() -> None:
     assert cutover.claude_key(Path("/srv/work/body")) == "-srv-work-body"
     assert cutover.claude_key(Path("/srv/agent-platform/agents/body")) == "-srv-agent-platform-agents-body"
     assert cutover.claude_key(Path("/srv/x_y.z")) == "-srv-x-y-z"
+
+
+def test_blockers_name_running_sessions_except_the_allowed_ones(made_up: tuple[Path, Platform], monkeypatch) -> None:
+    manifest_dir, platform = made_up
+    manifest = load(manifest_dir, platform.root / "config/platform")
+    build.build(manifest, platform, envs=False)
+    fake = cutover.subprocess.CompletedProcess(["pgrep"], 0, stdout="111\n222\n", stderr="")
+    monkeypatch.setattr(cutover.subprocess, "run", lambda *args, **kwargs: fake)
+
+    assert cutover.blockers(manifest, platform) == ["claude is running (pid 111 222): end every session first"]
+    assert cutover.blockers(manifest, platform, allowed_pids=frozenset({111})) == [
+        "claude is running (pid 222): end every session first"]
+    assert cutover.blockers(manifest, platform, allowed_pids=frozenset({111, 222})) == []
