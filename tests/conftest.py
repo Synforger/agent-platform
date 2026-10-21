@@ -75,6 +75,7 @@ def made_up(tmp_path: Path) -> tuple[Path, Platform]:
         "pyproject.toml": '[project]\nname = "tool"\nversion = "0"\nrequires-python = ">=3.11"\ndependencies = []\n'
                           '[tool.uv]\npackage = false\n',
         "bin/tool": "#!/bin/sh\necho tool\n",
+        "prepare.sh": 'echo "$AGENT_PLATFORM_ROOT|$UV_PROJECT_ENVIRONMENT" > prepared.txt\n',
     })
     plain_url = remote(remotes, "plain", "main", {"run.sh": "echo plain\n"})
     manifest_dir = tmp_path / "manifest"
@@ -83,7 +84,8 @@ def made_up(tmp_path: Path) -> tuple[Path, Platform]:
     (manifest_dir / "services.toml").write_text(SERVICES)
     (manifest_dir / "repos.toml").write_text(
         # The tool's URL goes through this machine's rewrite (config/platform/clone.toml) on purpose.
-        f'[[repo]]\nname = "tool"\nurl = "made-up:tool"\npath = "tools/tool"\nbranch = "develop"\nenv = true\n\n'
+        f'[[repo]]\nname = "tool"\nurl = "made-up:tool"\npath = "tools/tool"\nbranch = "develop"\nenv = true\n'
+        f'prepare = ["sh", "prepare.sh"]\n\n'
         f'[[repo]]\nname = "plain"\nurl = "{plain_url}"\npath = "tools/plain"\nbranch = "main"\n\n'
     )
     home = tmp_path / "home"

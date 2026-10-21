@@ -3,6 +3,7 @@
 # path   where the repository sits, relative to the platform root
 # branch the branch the running copy follows (edits happen in worktrees and reach it by merge)
 # env    true when the tool runs in its own environment, built by uv at <root>/envs/<name>/
+# prepare a command run in the repository after its environment is built (e.g. building a web front end)
 # adopt  an existing checkout that `platform cutover` moves into place instead of cloning (on a machine
 #        that already has one); `platform build` leaves the path empty for it
 #
@@ -15,6 +16,7 @@ url = "git@github.com:Synforger/claude-pwa-client.git"
 path = "tools/claude-pwa-client"
 branch = "develop"
 env = true
+prepare = ["task", "build"]
 
 [[repo]]
 name = "guard-dispatcher"

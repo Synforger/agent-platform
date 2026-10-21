@@ -29,6 +29,7 @@ def build(manifest: Manifest, platform: Platform, *, envs: bool = True) -> list[
     lines += clone_repos(manifest, platform)
     if envs:
         lines += sync_envs(manifest, platform, uv)
+        lines += prepare_repos(manifest, platform)
     lines += stage(manifest, platform, uv)
     return lines
 
@@ -75,6 +76,24 @@ def sync_envs(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
         environment = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(platform.env_dir(manifest, repo.name))}
         _run([uv, "sync", "-q", "--project", str(project)], f"env {repo.name}", environment)
         lines.append(f"env     {manifest.envs}/{repo.name}/")
+    return lines
+
+
+def prepare_repos(manifest: Manifest, platform: Platform) -> list[str]:
+    """Run each repository's `prepare` command (e.g. building a web front end) in the repository, in its environment."""
+    lines = []
+    for repo in manifest.repos:
+        if not repo.prepare or repo.adopt:
+            continue
+        environment = {**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)}
+        if repo.env:
+            environment["UV_PROJECT_ENVIRONMENT"] = str(platform.env_dir(manifest, repo.name))
+        done = subprocess.run(list(repo.prepare), cwd=platform.repo_dir(repo), capture_output=True, text=True,
+                              env=environment)
+        if done.returncode != 0:
+            raise BuildError(f"prepare {repo.name}: {' '.join(repo.prepare)} exited {done.returncode}: "
+                             f"{(done.stderr or done.stdout).strip()[-500:]}")
+        lines.append(f"prepare {repo.path} ({' '.join(repo.prepare)})")
     return lines
 
 

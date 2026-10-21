@@ -17,6 +17,7 @@ class RepoEntry:
     branch: str
     env: bool = False
     adopt: str | None = None
+    prepare: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,7 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
         envs=layout["envs"],
-        repos=tuple(RepoEntry(**entry) for entry in repos),
+        repos=tuple(RepoEntry(**{**entry, "prepare": tuple(entry.get("prepare", ()))}) for entry in repos),
         links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),

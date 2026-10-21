@@ -29,6 +29,7 @@ def test_build_makes_a_whole_platform_and_writes_nothing_in_home(made_up: tuple[
     assert any(line.startswith("adopt   agents/body") for line in lines)
     assert not (platform.root / "agents/body").exists()
     assert (platform.root / "envs/tool/bin/python").exists()
+    assert (platform.root / "tools/tool/prepared.txt").read_text() == f"{platform.root}|{platform.root / 'envs/tool'}\n"
     assert _files_under(platform.home) == []
     assert check.check_build(manifest, platform) == []
 
