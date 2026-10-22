@@ -26,6 +26,7 @@ name = "guard-dispatcher"
 url = "git@github.com:Synforger/guard-dispatcher.git"
 path = "tools/guard-dispatcher"
 branch = "develop"
+template = "personal-template"
 
 [[repo]]
 name = "pptx-agent-maker"
@@ -40,6 +41,7 @@ name = "agent-template"
 url = "git@github.com:Synforger/agent-template.git"
 path = "tools/agent-template"
 branch = "develop"
+template = "personal-template"
 
 [[repo]]
 name = "personal-template"
