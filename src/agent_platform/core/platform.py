@@ -5,7 +5,7 @@ Used by build, render, check and the cutover; it computes paths only and touches
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_platform.manifest import Manifest, RepoEntry
+from agent_platform.core.manifest import Manifest, RepoEntry
 
 STAGED = "state/platform/staged"
 

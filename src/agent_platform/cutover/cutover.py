@@ -16,8 +16,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_platform.manifest import Manifest
-from agent_platform.platform import Platform
+from agent_platform.core.manifest import Manifest
+from agent_platform.core.platform import Platform
 
 PLAN_FILE = "config/platform/cutover.toml"
 RECORD_FILE = "state/platform/cutover.json"

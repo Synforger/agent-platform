@@ -7,11 +7,11 @@ import os
 import sys
 from pathlib import Path
 
-from agent_platform import build as build_step
-from agent_platform import check as check_step
-from agent_platform import cutover as cutover_step
-from agent_platform.manifest import load
-from agent_platform.platform import Platform
+from agent_platform.build import build as build_step
+from agent_platform.check import check as check_step
+from agent_platform.cutover import cutover as cutover_step
+from agent_platform.core.manifest import load
+from agent_platform.core.platform import Platform
 
 MANIFEST_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_ROOT = "~/agent-platform"
@@ -80,3 +80,7 @@ def _report(run, name: str) -> int:
         print(f"{name} stopped: {error} (run it again to resume, or `platform rollback`)", file=sys.stderr)
         return 1
     return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

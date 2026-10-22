@@ -10,8 +10,8 @@ repository instead, so a tool with an environment that starts from {uv} is refus
 """
 from pathlib import Path
 
-from agent_platform.manifest import CommandEntry, Manifest, ServiceEntry
-from agent_platform.platform import Platform
+from agent_platform.core.manifest import CommandEntry, Manifest, ServiceEntry
+from agent_platform.core.platform import Platform
 
 SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 UV_PLACEHOLDER = "{uv}"

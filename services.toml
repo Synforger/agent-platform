@@ -1,4 +1,5 @@
 # The resident services, rendered into launchd plists by `platform build` and installed by `platform cutover`.
+# It sits at the repository root as a manifest does in west (west.yml) and repo (default.xml): it is what this repository holds.
 #
 # {root} is the platform root, {home} the user's home, {uv} the uv found on PATH at build time and {env} the tool's
 # environment. Every service gets AGENT_PLATFORM_ROOT. A tool with an environment runs from {env}/bin/, not `{uv} run`:

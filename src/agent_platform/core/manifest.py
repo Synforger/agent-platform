@@ -1,6 +1,6 @@
 """Load the platform's manifest files (layout.toml, repos.toml, services.toml) into plain values.
 
-Called by the command entry (cli.py) and by the tests; nothing here writes.
+Called by the command entry (__main__.py) and by the tests; nothing here writes.
 """
 import tomllib
 from dataclasses import dataclass, field

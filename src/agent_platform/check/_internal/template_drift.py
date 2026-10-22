@@ -10,7 +10,7 @@ import filecmp
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_platform import template_lists
+from agent_platform.check._internal import template_lists
 
 SYNCED_PATHS_FILE = ".synced-paths.txt"
 SYNCED_SOURCE = "src"

@@ -1,4 +1,5 @@
 # What lives in the platform, and where.
+# It sits at the repository root as a manifest does in west (west.yml) and repo (default.xml): it is what this repository holds.
 #
 # path   where the repository sits, relative to the platform root
 # branch the branch the running copy follows (edits happen in worktrees and reach it by merge)
