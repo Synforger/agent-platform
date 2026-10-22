@@ -21,11 +21,13 @@ def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str
         "EnvironmentVariables": environment,
         "StandardOutPath": logs + ".out",
         "StandardErrorPath": logs + ".err",
-        "RunAtLoad": service.keep_alive,
+        "RunAtLoad": service.keep_alive or service.interval is not None,
         "KeepAlive": service.keep_alive,
     }
     if service.calendar:
         body["StartCalendarInterval"] = dict(service.calendar)
+    if service.interval is not None:
+        body["StartInterval"] = service.interval
     return body
 
 

@@ -43,6 +43,17 @@ from = "git@github.com:Example/"
 to = "git@github-example:Example/"
 ```
 
+A machine's own services go in `config/platform/services.toml` in the same form. One that already runs a product tool under its own label and port names the product service it stands in for, and the product one is left out on that machine:
+
+```toml
+[[service]]
+label = "com.example.client"
+replaces = "com.claudepwa.backend"
+...
+```
+
+A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
+
 ## Templates
 
 A repository made from a template (`personal-template` or `agent-template`) names it in `repos.toml`:

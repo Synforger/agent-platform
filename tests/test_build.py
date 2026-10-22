@@ -81,3 +81,33 @@ def test_build_refuses_a_non_checkout_in_the_way(made_up: tuple[Path, Platform])
 
     with pytest.raises(build.BuildError, match="tools/plain exists and is not a git checkout"):
         build.build(load(manifest_dir, platform.root / "config/platform"), platform, envs=False)
+
+
+def test_a_persons_service_replaces_a_product_one(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.old"\nreplaces = "com.example.tool"\ntool = "tool"\n'
+        'working_directory = "{root}/cache/tool/old"\nprogram = ["{uv}", "run", "tool", "serve", "--port", "1"]\n'
+        'logs = "{root}/state/tool/logs/old"\nkeep_alive = false\ninterval = 3600\n')
+    manifest = load(manifest_dir, platform.root / "config/platform")
+
+    build.build(manifest, platform, envs=False)
+
+    assert [service.label for service in manifest.services] == ["com.example.weekly", "com.example.old"]
+    staged = platform.staged_dir() / "launchd"
+    assert not (staged / "com.example.tool.plist").exists()
+    old = plistlib.loads((staged / "com.example.old.plist").read_bytes())
+    assert old["StartInterval"] == 3600 and old["RunAtLoad"] is True and old["KeepAlive"] is False
+    assert (platform.root / "cache/tool/old").is_dir() and (platform.root / "state/tool/logs").is_dir()
+
+
+def test_build_makes_service_folders_only_in_a_roles_folder(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.body"\ntool = "body"\nworking_directory = "{root}/agents/body"\n'
+        'program = ["/bin/true"]\nlogs = "{root}/state/body/logs/run"\nkeep_alive = true\n')
+
+    build.build(load(manifest_dir, platform.root / "config/platform"), platform, envs=False)
+
+    assert (platform.root / "state/body/logs").is_dir()
+    assert not (platform.root / "agents/body").exists()  # the cutover moves the adopted body here

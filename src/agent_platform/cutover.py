@@ -145,6 +145,8 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
         source, target = platform.in_home(detail["from"]), platform.root / detail["to"]
         if not source.exists():
             raise CutoverError(f"{step.id}: {source} does not exist")
+        if target.is_dir() and not target.is_symlink() and not any(target.iterdir()):
+            target.rmdir()  # an empty folder the build made for a service's logs is not in the way
         if target.exists():
             raise CutoverError(f"{step.id}: {target} already exists")
         made = _make_parents(target.parent)

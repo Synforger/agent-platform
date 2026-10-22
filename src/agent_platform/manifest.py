@@ -49,6 +49,8 @@ class ServiceEntry:
     logs: str
     keep_alive: bool
     calendar: dict[str, int] | None = None
+    interval: int | None = None
+    replaces: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,11 +70,15 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
     """Read the manifest files in `manifest_dir`, adding the person's own repos and services from `personal_dir`.
 
     The person's files (<root>/config/platform/repos.toml and services.toml) hold what is not part of the
-    product: agents' bodies and tools kept only on that machine.
+    product: agents' bodies and tools kept only on that machine. A person's service that `replaces` a product
+    service's label stands in for it (e.g. the same tool under the label and port that machine already runs).
     """
     layout = _read(manifest_dir / "layout.toml")
     repos = _entries("repo", manifest_dir / "repos.toml", personal_dir and personal_dir / "repos.toml")
-    services = _entries("service", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")
+    personal_services = _entries("service", personal_dir and personal_dir / "services.toml")
+    replaced = {entry["replaces"] for entry in personal_services if entry.get("replaces")}
+    services = [entry for entry in _entries("service", manifest_dir / "services.toml")
+                if entry["label"] not in replaced] + personal_services
     return Manifest(
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
