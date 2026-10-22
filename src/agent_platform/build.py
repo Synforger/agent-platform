@@ -30,7 +30,10 @@ def build(manifest: Manifest, platform: Platform, *, envs: bool = True) -> list[
     if envs:
         lines += sync_envs(manifest, platform, uv)
         lines += prepare_repos(manifest, platform)
-    lines += stage(manifest, platform, uv)
+    try:
+        lines += stage(manifest, platform, uv)
+    except render.RenderError as error:
+        raise BuildError(str(error)) from error
     return lines
 
 
@@ -116,7 +119,7 @@ def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
         lines.append(f"staged  launchd/{path.name}")
     for command in manifest.commands:
         path = staged / "bin" / command.name
-        path.write_text(render.command_script(command, manifest, platform, uv), encoding="utf-8")
+        path.write_text(render.command_script(command, manifest, platform), encoding="utf-8")
         path.chmod(0o755)
         lines.append(f"staged  bin/{command.name}")
     links = [{"at": str(platform.in_home(link.at)), "to": str(platform.root / link.to)} for link in manifest.links]

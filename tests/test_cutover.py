@@ -108,7 +108,7 @@ def test_cutover_switches_everything_and_rollback_restores_the_home(switched: tu
     assert (home / ".zshrc").read_text().endswith(f"export AGENT_PLATFORM_ROOT={platform.root}\n")
     assert os.readlink(home / ".local/bin/linked") == str(platform.root / "tools/tool/bin/tool")
     assert (home / "Library/LaunchAgents/com.example.tool.plist").is_file()
-    assert "uv" in (home / ".local/bin/tool").read_text()
+    assert str(platform.root / "envs/tool/bin/tool") in (home / ".local/bin/tool").read_text()
     assert (platform.root / "state/settings.txt").read_text() == "applied\n"
     calls = (home.parent / "launchctl.log").read_text().splitlines()
     assert calls[0].startswith("bootout") and calls[-1].startswith("bootstrap")
@@ -171,7 +171,7 @@ def test_a_replaced_service_is_stopped_first_and_its_plist_comes_back_on_rollbac
     home = platform.home
     (platform.root / "config/platform/services.toml").write_text(
         '[[service]]\nlabel = "com.example.old"\nreplaces = "com.example.tool"\ntool = "tool"\n'
-        'working_directory = "{root}/tools/tool"\nprogram = ["{uv}", "run", "tool"]\n'
+        'working_directory = "{root}/tools/tool"\nprogram = ["{env}/bin/tool"]\n'
         'logs = "{root}/state/tool/logs/old"\nkeep_alive = true\n')
     agents = home / "Library/LaunchAgents"
     agents.mkdir(parents=True)
