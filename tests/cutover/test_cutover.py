@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from agent_platform import build, cutover
-from agent_platform.manifest import load
-from agent_platform.platform import Platform
+from agent_platform.build import build
+from agent_platform.cutover import cutover
+from agent_platform.core.manifest import load
+from agent_platform.core.platform import Platform
 
 from conftest import git
 

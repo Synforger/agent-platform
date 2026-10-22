@@ -1,4 +1,5 @@
 # The platform's folders and the contract every tool follows.
+# It sits at the repository root as a manifest does in west (west.yml) and repo (default.xml): it is what this repository holds.
 #
 # A tool given AGENT_PLATFORM_ROOT builds its own paths as <root>/<role>/<tool>/ for each role below.
 # Without it, a tool keeps its own defaults (XDG), so nothing changes for a tool used outside a platform.

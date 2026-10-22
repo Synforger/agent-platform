@@ -3,9 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_platform import check, cli, template_lists
-from agent_platform.manifest import Manifest, RepoEntry
-from agent_platform.platform import Platform
+from agent_platform.check import check
+from agent_platform import __main__ as cli
+from agent_platform.check._internal import template_lists
+from agent_platform.core.manifest import Manifest, RepoEntry
+from agent_platform.core.platform import Platform
 
 from conftest import git
 

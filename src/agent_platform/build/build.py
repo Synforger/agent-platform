@@ -11,9 +11,9 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from agent_platform import render
-from agent_platform.manifest import Manifest
-from agent_platform.platform import Platform
+from agent_platform.build._internal import render
+from agent_platform.core.manifest import Manifest
+from agent_platform.core.platform import Platform
 
 CLONE_SETTINGS = "config/platform/clone.toml"
 

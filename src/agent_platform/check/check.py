@@ -6,9 +6,9 @@ import json
 import subprocess
 from pathlib import Path
 
-from agent_platform import template_drift
-from agent_platform.manifest import Manifest
-from agent_platform.platform import Platform
+from agent_platform.check._internal import template_drift
+from agent_platform.core.manifest import Manifest
+from agent_platform.core.platform import Platform
 
 
 def check_build(manifest: Manifest, platform: Platform) -> list[str]:

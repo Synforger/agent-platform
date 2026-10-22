@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_platform.platform import Platform
+from agent_platform.core.platform import Platform
 
 LAYOUT = """
 version = 1
