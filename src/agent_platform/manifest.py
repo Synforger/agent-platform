@@ -19,6 +19,7 @@ class RepoEntry:
     adopt: str | None = None
     prepare: tuple[str, ...] = ()
     template: str | None = None
+    extras: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,11 +71,13 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
     """Read the manifest files in `manifest_dir`, adding the person's own repos and services from `personal_dir`.
 
     The person's files (<root>/config/platform/repos.toml and services.toml) hold what is not part of the
-    product: agents' bodies and tools kept only on that machine. A person's service that `replaces` a product
-    service's label stands in for it (e.g. the same tool under the label and port that machine already runs).
+    product: agents' bodies and tools kept only on that machine. A person's repo entry named like a product one
+    adds to it (e.g. the `extras` that machine uses), and a person's service that `replaces` a product service's
+    label stands in for it (e.g. the same tool under the label and port that machine already runs).
     """
     layout = _read(manifest_dir / "layout.toml")
-    repos = _entries("repo", manifest_dir / "repos.toml", personal_dir and personal_dir / "repos.toml")
+    repos = _merged(_entries("repo", manifest_dir / "repos.toml"),
+                    _entries("repo", personal_dir and personal_dir / "repos.toml"))
     personal_services = _entries("service", personal_dir and personal_dir / "services.toml")
     replaced = {entry["replaces"] for entry in personal_services if entry.get("replaces")}
     services = [entry for entry in _entries("service", manifest_dir / "services.toml")
@@ -83,12 +86,20 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
         envs=layout["envs"],
-        repos=tuple(RepoEntry(**{**entry, "prepare": tuple(entry.get("prepare", ()))}) for entry in repos),
+        repos=tuple(RepoEntry(**{**entry, "prepare": tuple(entry.get("prepare", ())),
+                                 "extras": tuple(entry.get("extras", ()))}) for entry in repos),
         links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),
         services=tuple(ServiceEntry(**{**entry, "program": tuple(entry["program"])}) for entry in services),
     )
+
+
+def _merged(product: list[dict], personal: list[dict]) -> list[dict]:
+    """The product's repos with a person's same-named entries laid over them, then the person's own repos."""
+    by_name = {entry["name"]: entry for entry in personal}
+    merged = [{**entry, **by_name.pop(entry["name"], {})} for entry in product]
+    return merged + [entry for entry in personal if entry["name"] in by_name]
 
 
 def _entries(key: str, *paths: Path | None) -> list[dict]:

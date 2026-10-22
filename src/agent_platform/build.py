@@ -74,8 +74,9 @@ def sync_envs(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
         if not (project / "pyproject.toml").is_file():
             raise BuildError(f"env {repo.name}: {project} has no pyproject.toml")
         environment = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(platform.env_dir(manifest, repo.name))}
-        _run([uv, "sync", "-q", "--project", str(project)], f"env {repo.name}", environment)
-        lines.append(f"env     {manifest.envs}/{repo.name}/")
+        extras = [flag for extra in repo.extras for flag in ("--extra", extra)]
+        _run([uv, "sync", "-q", "--project", str(project), *extras], f"env {repo.name}", environment)
+        lines.append(f"env     {manifest.envs}/{repo.name}/" + (f" (+{', '.join(repo.extras)})" if repo.extras else ""))
     return lines
 
 

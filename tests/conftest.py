@@ -73,7 +73,7 @@ def made_up(tmp_path: Path) -> tuple[Path, Platform]:
     remotes.mkdir()
     tool_url = remote(remotes, "tool", "develop", {
         "pyproject.toml": '[project]\nname = "tool"\nversion = "0"\nrequires-python = ">=3.11"\ndependencies = []\n'
-                          '[tool.uv]\npackage = false\n',
+                          '[project.optional-dependencies]\nmore = []\n[tool.uv]\npackage = false\n',
         "bin/tool": "#!/bin/sh\necho tool\n",
         "prepare.sh": 'echo "$AGENT_PLATFORM_ROOT|$UV_PROJECT_ENVIRONMENT" > prepared.txt\n',
     })
