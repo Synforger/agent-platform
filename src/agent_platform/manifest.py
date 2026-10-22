@@ -18,6 +18,7 @@ class RepoEntry:
     env: bool = False
     adopt: str | None = None
     prepare: tuple[str, ...] = ()
+    template: str | None = None
 
 
 @dataclass(frozen=True)

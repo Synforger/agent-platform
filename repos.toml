@@ -4,6 +4,8 @@
 # branch the branch the running copy follows (edits happen in worktrees and reach it by merge)
 # env    true when the tool runs in its own environment, built by uv at <root>/envs/<name>/
 # prepare a command run in the repository after its environment is built (e.g. building a web front end)
+# template the repository this one was made from (a name in this list, e.g. "personal-template");
+#        `platform check` counts how many of the template's files this repository lacks, changes and keeps
 # adopt  an existing checkout that `platform cutover` moves into place instead of cloning (on a machine
 #        that already has one); `platform build` leaves the path empty for it
 #
@@ -15,6 +17,7 @@ name = "claude-pwa-client"
 url = "git@github.com:Synforger/claude-pwa-client.git"
 path = "tools/claude-pwa-client"
 branch = "develop"
+template = "personal-template"
 env = true
 prepare = ["task", "build"]
 
@@ -29,6 +32,7 @@ name = "pptx-agent-maker"
 url = "git@github.com:Synforger/pptx-agent-maker.git"
 path = "tools/pptx-agent-maker"
 branch = "develop"
+template = "personal-template"
 env = true
 
 [[repo]]
@@ -48,6 +52,7 @@ name = "claude-code-statusline"
 url = "git@github.com:Synforger/claude-code-statusline.git"
 path = "tools/claude-code-statusline"
 branch = "develop"
+template = "personal-template"
 
 [[repo]]
 name = "manifest"

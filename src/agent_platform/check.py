@@ -1,4 +1,4 @@
-"""Check a built platform against its manifest and list what is missing or wrong.
+"""Check a built platform against its manifest: list what is missing or wrong, and count each repository's drift from its template.
 
 Called by `platform check`; it reads the platform and runs read-only git and Python probes.
 """
@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from agent_platform import template_drift
 from agent_platform.manifest import Manifest
 from agent_platform.platform import Platform
 
@@ -17,7 +18,27 @@ def check_build(manifest: Manifest, platform: Platform) -> list[str]:
     problems += _repos(manifest, platform)
     problems += _envs(manifest, platform)
     problems += _staged(manifest, platform)
+    problems += _templates(manifest, platform)
     return problems
+
+
+def drift_lines(manifest: Manifest, platform: Platform) -> list[str]:
+    """One line per repository made from a template: how many of the template's files it lacks, changes and keeps.
+
+    These are counts to read, not problems: fixing a repository is that repository's own work.
+    """
+    lines = []
+    for repo in manifest.repos:
+        if not repo.template or not _is_checkout(platform.repo_dir(repo)):
+            continue
+        try:
+            shipped = _shipped(manifest, platform, repo.template)
+        except template_drift.TemplateError:
+            continue
+        count = template_drift.drift(platform.repo_dir(repo), shipped)
+        lines.append(f"template drift: {repo.path} from {repo.template}: "
+                     f"{count.missing} missing, {count.differ} differ, {count.same} same")
+    return lines
 
 
 def _folders(manifest: Manifest, platform: Platform) -> list[str]:
@@ -70,6 +91,35 @@ def _staged(manifest: Manifest, platform: Platform) -> list[str]:
         if not target.exists() and not any(target.is_relative_to(path) for path in adopted):
             problems.append(f"link target missing: {link['at']} -> {target}")
     return problems
+
+
+def _templates(manifest: Manifest, platform: Platform) -> list[str]:
+    """Repositories that name a template the manifest does not hold, or one whose sync list cannot be read."""
+    problems = []
+    for repo in manifest.repos:
+        if not repo.template:
+            continue
+        try:
+            _shipped(manifest, platform, repo.template)
+        except template_drift.TemplateError as error:
+            problems.append(f"template unusable for {repo.path}: {error}")
+    return problems
+
+
+def _shipped(manifest: Manifest, platform: Platform, name: str) -> dict[str, Path]:
+    """The files the named template ships, read from its checkout in the platform."""
+    template = next((repo for repo in manifest.repos if repo.name == name), None)
+    if template is None:
+        raise template_drift.TemplateError(f"{name} is not a repository in the manifest")
+    template_dir = platform.repo_dir(template)
+    if not _is_checkout(template_dir):
+        raise template_drift.TemplateError(f"{name} is not checked out at {template.path}")
+    return template_drift.shipped_files(template_dir)
+
+
+def _is_checkout(directory: Path) -> bool:
+    """Whether a git checkout sits at this path."""
+    return (directory / ".git").exists()
 
 
 def _git(repo: Path, *args: str) -> str:

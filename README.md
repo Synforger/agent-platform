@@ -22,7 +22,7 @@ A tool given `AGENT_PLATFORM_ROOT` builds its own paths as `<root>/<role>/<tool>
 ## Files
 
 - `layout.toml` — the top-level folders, the roles, and the entry points in the home that lead into the platform (links and commands)
-- `repos.toml` — which repository sits where and which branch the running copy follows
+- `repos.toml` — which repository sits where, which branch the running copy follows, and which template it was made from
 - `services.toml` — the resident services, rendered into launchd plists
 
 ## Commands
@@ -42,6 +42,32 @@ A machine whose SSH setup uses a host alias per account rewrites clone URLs in `
 from = "git@github.com:Example/"
 to = "git@github-example:Example/"
 ```
+
+## Templates
+
+A repository made from a template (`personal-template` or `agent-template`) names it in `repos.toml`:
+
+```toml
+[[repo]]
+name = "some-tool"
+...
+template = "personal-template"
+```
+
+The template is itself a repository in the list. `platform check` reads the files the template ships from the template's checkout, then prints one line per repository:
+
+```
+template drift: tools/some-tool from personal-template: 12 missing, 9 differ, 29 same
+```
+
+`missing` files are in the template but not in the repository, `differ` files are in both with different content, `same` files are identical. These are counts to read, not problems: they do not change the exit status, and bringing a repository back in line is that repository's own work.
+
+Which files a template ships comes from the template's own sync list:
+
+- `agent-template` lists them in `.synced-paths.txt` (paths relative to its `src/`; a trailing `/` stands for a whole folder; `!` lines are declared not synced and are skipped).
+- `personal-template` has no list file; its `install:core` copies `_core/` except what the `--exclude=` flags in `_core/scripts/install-core.sh` name, and those flags are read as the list.
+
+A template that is not in the list, is not checked out, or has neither list is reported as a problem.
 
 ## Tests
 
