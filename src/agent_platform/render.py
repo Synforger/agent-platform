@@ -1,24 +1,36 @@
 """Turn manifest entries into what gets installed: launchd plists and command scripts.
 
 Pure functions over the manifest and a Platform; build.py writes their results.
+
+A service or command of a tool with an environment runs the environment's own executable ({env}/bin/...), not
+`uv run`. `uv run` finds the platform environment only through UV_PROJECT_ENVIRONMENT, and every process the
+service starts inherits that variable: a terminal it opens would then point another project's `uv run` at the
+service's environment and rebuild it. Without the variable, `uv run` would build a second environment in the
+repository instead, so a tool with an environment that starts from {uv} is refused.
 """
+from pathlib import Path
+
 from agent_platform.manifest import CommandEntry, Manifest, ServiceEntry
 from agent_platform.platform import Platform
 
 SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+UV_PLACEHOLDER = "{uv}"
+ENV_PLACEHOLDER = "{env}"
+
+
+class RenderError(ValueError):
+    """A service or command that cannot be written as declared."""
 
 
 def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str) -> dict:
     """The launchd plist (as a dict for plistlib) for one service."""
-    environment = {"PATH": SERVICE_PATH, "AGENT_PLATFORM_ROOT": str(platform.root)}
-    if any(repo.name == service.tool and repo.env for repo in manifest.repos):
-        environment["UV_PROJECT_ENVIRONMENT"] = str(platform.env_dir(manifest, service.tool))
-    logs = platform.expand(service.logs, uv)
+    env = _env_dir(service.tool, f"service {service.label}", service.program, manifest, platform)
+    logs = platform.expand(service.logs, uv, env)
     body = {
         "Label": service.label,
-        "ProgramArguments": [platform.expand(part, uv) for part in service.program],
-        "WorkingDirectory": platform.expand(service.working_directory, uv),
-        "EnvironmentVariables": environment,
+        "ProgramArguments": [platform.expand(part, uv, env) for part in service.program],
+        "WorkingDirectory": platform.expand(service.working_directory, uv, env),
+        "EnvironmentVariables": {"PATH": SERVICE_PATH, "AGENT_PLATFORM_ROOT": str(platform.root)},
         "StandardOutPath": logs + ".out",
         "StandardErrorPath": logs + ".err",
         "RunAtLoad": service.keep_alive or service.interval is not None,
@@ -31,17 +43,31 @@ def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str
     return body
 
 
-def command_script(command: CommandEntry, manifest: Manifest, platform: Platform, uv: str) -> str:
-    """The shell script written into ~/.local/bin for one command."""
-    repo = next(repo for repo in manifest.repos if repo.name == command.tool)
-    run = " ".join(_quote(part) for part in command.run)
+def command_script(command: CommandEntry, manifest: Manifest, platform: Platform) -> str:
+    """The shell script written into ~/.local/bin for one command: the tool's entry point in its environment."""
+    env = platform.env_dir(manifest, command.tool)
+    if not any(repo.name == command.tool and repo.env for repo in manifest.repos):
+        raise RenderError(f"command {command.name}: {command.tool} has no environment to run {command.run[0]} from")
+    run = " ".join(_quote(part) for part in (str(env / "bin" / command.run[0]), *command.run[1:]))
     return (
         "#!/bin/sh\n"
-        f"# Runs {command.tool}'s `{command.run[0]}` in its platform environment (written by `platform build`).\n"
+        f"# Runs {command.tool}'s `{command.run[0]}` from its platform environment (written by `platform build`).\n"
         f"export AGENT_PLATFORM_ROOT={_quote(str(platform.root))}\n"
-        f"export UV_PROJECT_ENVIRONMENT={_quote(str(platform.env_dir(manifest, command.tool)))}\n"
-        f"exec {_quote(uv)} run -q --project {_quote(str(platform.repo_dir(repo)))} {run} \"$@\"\n"
+        f"exec {run} \"$@\"\n"
     )
+
+
+def _env_dir(tool: str, what: str, program: tuple[str, ...], manifest: Manifest, platform: Platform) -> Path | None:
+    """The tool's environment for {env}, or None for a tool without one; refuses the forms that cannot run."""
+    has_env = any(repo.name == tool and repo.env for repo in manifest.repos)
+    words = " ".join(program)
+    if has_env and UV_PLACEHOLDER in words:
+        raise RenderError(f"{what}: {tool} has an environment, so start it from {ENV_PLACEHOLDER}/bin/<entry point> "
+                          f"instead of {UV_PLACEHOLDER} run (uv run would hand its environment to everything the "
+                          f"service starts)")
+    if not has_env and ENV_PLACEHOLDER in words:
+        raise RenderError(f"{what}: {tool} has no environment for {ENV_PLACEHOLDER}")
+    return platform.env_dir(manifest, tool) if has_env else None
 
 
 def _quote(text: str) -> str:

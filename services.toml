@@ -1,14 +1,15 @@
 # The resident services, rendered into launchd plists by `platform build` and installed by `platform cutover`.
 #
-# {root} is the platform root, {home} the user's home and {uv} the uv found on PATH at build time. Every service gets AGENT_PLATFORM_ROOT, and a tool
-# with an environment also gets UV_PROJECT_ENVIRONMENT. Labels match the ones installed before the platform,
+# {root} is the platform root, {home} the user's home, {uv} the uv found on PATH at build time and {env} the tool's
+# environment. Every service gets AGENT_PLATFORM_ROOT. A tool with an environment runs from {env}/bin/, not `{uv} run`:
+# uv run would hand that environment to every terminal the service opens. Labels match the ones installed before the platform,
 # so a cutover replaces each service in place. A person's own services go in <root>/config/platform/services.toml.
 
 [[service]]
 label = "com.claudepwa.backend"
 tool = "claude-pwa-client"
 working_directory = "{root}/tools/claude-pwa-client"
-program = ["{uv}", "run", "--project", "{root}/tools/claude-pwa-client", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8766"]
+program = ["{env}/bin/uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8766"]
 logs = "{root}/state/claude-pwa-client/logs/backend"
 keep_alive = true
 
@@ -16,7 +17,7 @@ keep_alive = true
 label = "com.synforger.pptx-live-preview"
 tool = "pptx-agent-maker"
 working_directory = "{root}/tools/pptx-agent-maker"
-program = ["{uv}", "run", "--project", "{root}/tools/pptx-agent-maker", "pptx-agent-maker", "preview", "--port", "18096", "--no-open"]
+program = ["{env}/bin/pptx-agent-maker", "preview", "--port", "18096", "--no-open"]
 logs = "{root}/state/pptx-agent-maker/logs/preview"
 keep_alive = true
 

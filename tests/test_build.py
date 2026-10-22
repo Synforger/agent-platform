@@ -42,8 +42,8 @@ def test_staged_entry_points_carry_the_root(made_up: tuple[Path, Platform]) -> N
 
     service = plistlib.loads((staged / "launchd/com.example.tool.plist").read_bytes())
     assert service["EnvironmentVariables"]["AGENT_PLATFORM_ROOT"] == str(platform.root)
-    assert service["EnvironmentVariables"]["UV_PROJECT_ENVIRONMENT"] == str(platform.root / "envs/tool")
-    assert service["ProgramArguments"][2:4] == ["--project", str(platform.root / "tools/tool")]
+    assert "UV_PROJECT_ENVIRONMENT" not in service["EnvironmentVariables"]
+    assert service["ProgramArguments"] == [str(platform.root / "envs/tool/bin/tool"), "serve"]
     assert service["StandardOutPath"] == str(platform.root / "state/tool/logs/serve.out")
 
     weekly = plistlib.loads((staged / "launchd/com.example.weekly.plist").read_bytes())
@@ -53,7 +53,8 @@ def test_staged_entry_points_carry_the_root(made_up: tuple[Path, Platform]) -> N
     assert weekly["KeepAlive"] is False
 
     script = (staged / "bin/tool").read_text()
-    assert f"--project '{platform.root / 'tools/tool'}' 'tool' \"$@\"" in script
+    assert f"exec '{platform.root / 'envs/tool/bin/tool'}' \"$@\"" in script
+    assert "UV_PROJECT_ENVIRONMENT" not in script
     assert os.access(staged / "bin/tool", os.X_OK)
 
     links = json.loads((staged / "links.json").read_text())
@@ -87,7 +88,7 @@ def test_a_persons_service_replaces_a_product_one(made_up: tuple[Path, Platform]
     manifest_dir, platform = made_up
     (platform.root / "config/platform/services.toml").write_text(
         '[[service]]\nlabel = "com.example.old"\nreplaces = "com.example.tool"\ntool = "tool"\n'
-        'working_directory = "{root}/cache/tool/old"\nprogram = ["{uv}", "run", "tool", "serve", "--port", "1"]\n'
+        'working_directory = "{root}/cache/tool/old"\nprogram = ["{env}/bin/tool", "serve", "--port", "1"]\n'
         'logs = "{root}/state/tool/logs/old"\nkeep_alive = false\ninterval = 3600\n')
     manifest = load(manifest_dir, platform.root / "config/platform")
 
@@ -125,3 +126,26 @@ def test_a_persons_entry_adds_extras_to_a_product_repo(made_up: tuple[Path, Plat
     assert (tool.url, tool.branch, tool.extras) == ("made-up:tool", "develop", ("more",))
     assert [repo.name for repo in manifest.repos] == ["tool", "plain", "body"]
     assert "env     envs/tool/ (+more)" in lines
+
+
+def test_a_tool_with_an_environment_is_not_started_by_uv_run(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.uv"\ntool = "tool"\nworking_directory = "{root}/tools/tool"\n'
+        'program = ["{uv}", "run", "--project", "{root}/tools/tool", "tool"]\nlogs = "{root}/state/tool/logs/uv"\n'
+        'keep_alive = true\n')
+    manifest = load(manifest_dir, platform.root / "config/platform")
+
+    with pytest.raises(build.BuildError, match=r"com.example.uv: tool has an environment, so start it from \{env\}/bin/"):
+        build.build(manifest, platform, envs=False)
+
+
+def test_a_tool_without_an_environment_has_no_env_to_start_from(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.noenv"\ntool = "plain"\nworking_directory = "{home}"\n'
+        'program = ["{env}/bin/plain"]\nlogs = "{root}/state/plain/noenv"\nkeep_alive = true\n')
+    manifest = load(manifest_dir, platform.root / "config/platform")
+
+    with pytest.raises(build.BuildError, match=r"com.example.noenv: plain has no environment for \{env\}"):
+        build.build(manifest, platform, envs=False)

@@ -37,6 +37,7 @@ class Platform:
         """A path given relative to the user's home (a leading `~/` is accepted)."""
         return self.home / relative.removeprefix("~/")
 
-    def expand(self, text: str, uv: str = "uv") -> str:
-        """Fill the {root}, {home} and {uv} placeholders of a manifest value."""
-        return text.replace("{root}", str(self.root)).replace("{home}", str(self.home)).replace("{uv}", uv)
+    def expand(self, text: str, uv: str = "uv", env: Path | None = None) -> str:
+        """Fill the {root}, {home}, {uv} and {env} (the tool's environment) placeholders of a manifest value."""
+        text = text.replace("{root}", str(self.root)).replace("{home}", str(self.home)).replace("{uv}", uv)
+        return text.replace("{env}", str(env)) if env is not None else text

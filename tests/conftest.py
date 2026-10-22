@@ -31,7 +31,7 @@ SERVICES = """
 label = "com.example.tool"
 tool = "tool"
 working_directory = "{root}/tools/tool"
-program = ["{uv}", "run", "--project", "{root}/tools/tool", "tool", "serve"]
+program = ["{env}/bin/tool", "serve"]
 logs = "{root}/state/tool/logs/serve"
 keep_alive = true
 
