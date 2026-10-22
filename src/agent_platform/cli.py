@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     build_parser = commands.add_parser("build", help="create folders, clone, build environments, stage entry points")
     build_parser.add_argument("--no-envs", action="store_true", help="skip building the tools' environments")
-    commands.add_parser("check", help="list what is missing or wrong in a built platform")
+    commands.add_parser("check", help="list what is missing or wrong in a built platform, and each repo's drift from its template")
     cutover_parser = commands.add_parser("cutover", help="switch this machine over to the built platform (resumes if stopped)")
     cutover_parser.add_argument("--plan", action="store_true", help="print the steps and exit")
     cutover_parser.add_argument("--allow-pid", type=int, action="append", default=[],
@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     problems = check_step.check_build(manifest, platform)
     for problem in problems:
         print(problem)
+    for line in check_step.drift_lines(manifest, platform):
+        print(line)
     print("check: clean" if not problems else f"check: {len(problems)} problem(s)")
     return 0 if not problems else 1
 
