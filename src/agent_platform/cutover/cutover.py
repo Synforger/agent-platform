@@ -22,6 +22,10 @@ from agent_platform.core.platform import Platform
 PLAN_FILE = "config/platform/cutover.toml"
 RECORD_FILE = "state/platform/cutover.json"
 BACKUP_DIR = "state/platform/rollback"
+# launchctl bootout returns before a service with open terminals has left launchd; the home client took
+# about 3 s, and a bootstrap of the same label in that time fails. Wait ten times that before giving up.
+STOP_WAIT_S = 30.0
+STOP_LOOK_INTERVAL_S = 0.1
 
 
 class CutoverError(RuntimeError):
@@ -127,10 +131,10 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
     """Run one step and return what undoing it needs."""
     detail = step.detail
     if step.kind == "stop":
-        _launchctl(launchctl, "bootout", detail["label"], platform, missing_ok=True)
+        _stop_service(launchctl, detail["label"])
         return {"label": detail["label"]}
     if step.kind == "start":
-        _launchctl(launchctl, "bootstrap", detail["label"], platform)
+        _start_service(launchctl, detail["label"], platform)
         return {"label": detail["label"]}
     if step.kind == "move":
         source, target = platform.in_home(detail["from"]), platform.root / detail["to"]
@@ -192,9 +196,9 @@ def _undo(entry: dict, platform: Platform, launchctl: str) -> None:
     """Undo one recorded step."""
     kind, undo = entry["kind"], entry["undo"]
     if kind == "stop":
-        _launchctl(launchctl, "bootstrap", undo["label"], platform, missing_ok=True)
+        _start_service(launchctl, undo["label"], platform, missing_ok=True)
     elif kind == "start":
-        _launchctl(launchctl, "bootout", undo["label"], platform, missing_ok=True)
+        _stop_service(launchctl, undo["label"])
     elif kind == "move":
         source, target = Path(undo["from"]), Path(undo["to"])
         if undo["link_back"] and source.is_symlink():
@@ -250,18 +254,38 @@ def claude_key(path: Path) -> str:
     return "".join(character if character.isascii() and character.isalnum() else "-" for character in str(path))
 
 
-def _launchctl(launchctl: str, verb: str, label: str, platform: Platform, missing_ok: bool = False) -> None:
-    """Boot a service in or out of the user's launchd domain."""
-    domain = f"gui/{os.getuid()}"
+def _start_service(launchctl: str, label: str, platform: Platform, *, missing_ok: bool = False) -> None:
+    """Load a service's plist from ~/Library/LaunchAgents into the user's launchd domain.
+
+    With `missing_ok`, a plist that is not there is skipped; a bootstrap that fails always stops the step.
+    """
     plist_path = platform.in_home(f"Library/LaunchAgents/{label}.plist")
-    command = [launchctl, verb, domain, str(plist_path)] if verb == "bootstrap" else [launchctl, verb, f"{domain}/{label}"]
-    if verb == "bootstrap" and not plist_path.is_file():
+    if not plist_path.is_file():
         if missing_ok:
             return
-        raise CutoverError(f"{verb} {label}: {plist_path} is missing")
-    done = subprocess.run(command, capture_output=True, text=True)
-    if done.returncode != 0 and not missing_ok:
-        raise CutoverError(f"{verb} {label}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
+        raise CutoverError(f"bootstrap {label}: {plist_path} is missing")
+    done = subprocess.run([launchctl, "bootstrap", _domain(), str(plist_path)], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise CutoverError(f"bootstrap {label}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
+
+
+def _stop_service(launchctl: str, label: str) -> None:
+    """Take a service out of the user's launchd domain and return once launchd no longer lists it.
+
+    A service that was not loaded counts as stopped, so bootout's own exit status is not looked at.
+    """
+    target = f"{_domain()}/{label}"
+    subprocess.run([launchctl, "bootout", target], capture_output=True, text=True)
+    deadline = time.monotonic() + STOP_WAIT_S
+    while subprocess.run([launchctl, "print", target], capture_output=True).returncode == 0:
+        if time.monotonic() > deadline:
+            raise CutoverError(f"bootout {label}: still loaded {STOP_WAIT_S:g} s after bootout")
+        time.sleep(STOP_LOOK_INTERVAL_S)
+
+
+def _domain() -> str:
+    """The user's launchd domain, where LaunchAgents run."""
+    return f"gui/{os.getuid()}"
 
 
 def _make_parents(folder: Path) -> list[str]:
