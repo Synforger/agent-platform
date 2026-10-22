@@ -111,3 +111,17 @@ def test_build_makes_service_folders_only_in_a_roles_folder(made_up: tuple[Path,
 
     assert (platform.root / "state/body/logs").is_dir()
     assert not (platform.root / "agents/body").exists()  # the cutover moves the adopted body here
+
+
+def test_a_persons_entry_adds_extras_to_a_product_repo(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    personal = platform.root / "config/platform/repos.toml"
+    personal.write_text(personal.read_text() + '\n[[repo]]\nname = "tool"\nextras = ["more"]\n')
+    manifest = load(manifest_dir, platform.root / "config/platform")
+
+    lines = build.build(manifest, platform)
+
+    tool = next(repo for repo in manifest.repos if repo.name == "tool")
+    assert (tool.url, tool.branch, tool.extras) == ("made-up:tool", "develop", ("more",))
+    assert [repo.name for repo in manifest.repos] == ["tool", "plain", "body"]
+    assert "env     envs/tool/ (+more)" in lines

@@ -43,6 +43,14 @@ from = "git@github.com:Example/"
 to = "git@github-example:Example/"
 ```
 
+A machine's own repositories go in `config/platform/repos.toml` in the same form. An entry named like a product repository adds to it instead, e.g. the optional dependency groups that machine's environment needs:
+
+```toml
+[[repo]]
+name = "claude-pwa-client"
+extras = ["voice-call"]
+```
+
 A machine's own services go in `config/platform/services.toml` in the same form. One that already runs a product tool under its own label and port names the product service it stands in for, and the product one is left out on that machine:
 
 ```toml
