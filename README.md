@@ -35,6 +35,8 @@ bin/platform build --no-envs    # the same without building environments
 
 `build` writes only under the platform root. The home is left as it is until a switch-over installs what is staged.
 
+The guard's entry points in the home (`~/.git-hooks/` and `~/.local/bin/gh`) are not in `layout.toml`. The guard's own `scripts/bootstrap-machine.sh` writes them, and a machine's switch-over runs it once the guard's repository is in place, so the guard can rearrange its files without the manifest falling behind.
+
 A service or command of a tool with an environment runs that environment's own entry point, written `{env}/bin/<entry point>` in `services.toml`, and gets no `UV_PROJECT_ENVIRONMENT`. `uv run` would need that variable to find the environment, and every process the service starts, such as a terminal, would inherit it and point its own `uv run` at the service's environment. `build` refuses a service of such a tool that starts from `{uv}`. When a tool's dependencies change, run `build` again before restarting its service: the environment is synced there, not at start.
 
 A machine whose SSH setup uses a host alias per account rewrites clone URLs in `config/platform/clone.toml`:

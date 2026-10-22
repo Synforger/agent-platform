@@ -15,43 +15,10 @@ roles = ["config", "secrets", "state", "references", "cache"]
 # Where a tool's environment lives: <root>/envs/<tool>/ (uv's project environment).
 envs = "envs"
 
-# What `platform build` stages and `platform cutover` installs, relative to the user's home.
-# `to` is relative to the platform root. A link replaces whatever is at `at` (the old one is kept for rollback).
-[[link]]
-at = ".local/bin/gh"
-to = "tools/guard-dispatcher/gh-shim/gh-guard.sh"
-
-[[link]]
-at = ".git-hooks/agent-hooks"
-to = "tools/guard-dispatcher/agent-hooks"
-
-[[link]]
-at = ".git-hooks/commit-msg"
-to = "tools/guard-dispatcher/git-hooks/commit-msg"
-
-[[link]]
-at = ".git-hooks/doctor.sh"
-to = "tools/guard-dispatcher/scripts/doctor.sh"
-
-[[link]]
-at = ".git-hooks/lib"
-to = "tools/guard-dispatcher/git-hooks/lib"
-
-[[link]]
-at = ".git-hooks/pre-commit"
-to = "tools/guard-dispatcher/git-hooks/pre-commit"
-
-[[link]]
-at = ".git-hooks/pre-push"
-to = "tools/guard-dispatcher/git-hooks/pre-push"
-
-[[link]]
-at = ".git-hooks/scanners"
-to = "tools/guard-dispatcher/scanners"
-
-[[link]]
-at = ".git-hooks/scripts"
-to = "tools/guard-dispatcher/scripts"
+# Links into the platform that `platform build` stages and `platform cutover` installs, relative to the user's home,
+# as [[link]] entries with `at` (in the home) and `to` (relative to the platform root). A link replaces whatever is
+# at `at` (the old one is kept for rollback). The guard is not listed: its own installer (scripts/install.sh, run by
+# scripts/bootstrap-machine.sh) writes ~/.git-hooks and ~/.local/bin/gh, so those links have one source.
 
 # Commands written as small scripts into ~/.local/bin: each runs a tool's entry point in the tool's environment.
 [[command]]
