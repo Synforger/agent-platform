@@ -164,3 +164,42 @@ def test_blockers_name_running_sessions_except_the_allowed_ones(made_up: tuple[P
     assert cutover.blockers(manifest, platform, allowed_pids=frozenset({111})) == [
         "claude is running (pid 222): end every session first"]
     assert cutover.blockers(manifest, platform, allowed_pids=frozenset({111, 222})) == []
+
+
+def test_a_replaced_service_is_stopped_first_and_its_plist_comes_back_on_rollback(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    home = platform.home
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.old"\nreplaces = "com.example.tool"\ntool = "tool"\n'
+        'working_directory = "{root}/tools/tool"\nprogram = ["{uv}", "run", "tool"]\n'
+        'logs = "{root}/state/tool/logs/old"\nkeep_alive = true\n')
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / "com.example.old.plist").write_text("before the platform\n")
+    manifest = load(manifest_dir, platform.root / "config/platform")
+    build.build(manifest, platform, envs=False)
+    log = home.parent / "launchctl.log"
+    fake = home.parent / "launchctl"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
+    fake.chmod(0o755)
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    calls = log.read_text().splitlines()
+    assert calls[0].startswith("bootout") and calls[0].endswith("/com.example.weekly")
+    assert any(call.startswith("bootout") and call.endswith("/com.example.old") for call in calls[:2])
+    assert not any("com.example.tool" in call for call in calls)
+    assert b"com.example.old" in (agents / "com.example.old.plist").read_bytes()
+
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert (agents / "com.example.old.plist").read_text() == "before the platform\n"
+
+
+def test_a_copy_fills_an_empty_folder_the_build_made(switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    (platform.root / "state/tool/data").mkdir(parents=True)
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    assert json.loads((platform.root / "state/tool/data/bindings.json").read_text())["jsonl_path"]

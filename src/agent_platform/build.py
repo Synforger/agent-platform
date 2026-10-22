@@ -104,8 +104,14 @@ def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
     (staged / "bin").mkdir(parents=True, exist_ok=True)
     lines = []
     for service in manifest.services:
+        body = render.plist(service, manifest, platform, uv)
+        # launchd does not create the folders a job runs and logs in. The ones in a role's folder (state, cache, ...)
+        # are made here; a repository's folder is left to its clone or to the cutover that moves it in.
+        for folder in (Path(body["WorkingDirectory"]), Path(body["StandardOutPath"]).parent):
+            if any(folder.is_relative_to(platform.root / role) for role in manifest.roles):
+                folder.mkdir(parents=True, exist_ok=True)
         path = staged / "launchd" / f"{service.label}.plist"
-        path.write_bytes(plistlib.dumps(render.plist(service, manifest, platform, uv)))
+        path.write_bytes(plistlib.dumps(body))
         lines.append(f"staged  launchd/{path.name}")
     for command in manifest.commands:
         path = staged / "bin" / command.name
