@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     cutover_parser.add_argument("--plan", action="store_true", help="print the steps and exit")
     cutover_parser.add_argument("--allow-pid", type=int, action="append", default=[],
                                 help="a Claude Code process that may keep running (the session driving the cutover)")
-    commands.add_parser("rollback", help="undo every cutover step done so far, newest first")
+    commands.add_parser("rollback", help="undo every cutover step done so far, newest first (resumes if stopped)")
     args = parser.parse_args(argv)
 
     home = Path(args.home).expanduser() if args.home else Path.home()

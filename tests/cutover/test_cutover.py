@@ -1,6 +1,7 @@
 """Switch a made-up home over to a made-up platform, back again, and resume a cutover that stopped."""
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,54 @@ command = "test ! -e {root}/state/refuse && echo applied > {root}/state/settings
 undo = "rm -f {root}/state/settings.txt"
 """
 
+FAKE_LAUNCHCTL = """#!{python}
+import sys
+from pathlib import Path
+
+loaded = Path({loaded!r})
+verb, target = sys.argv[1], sys.argv[-1]
+if verb != "print":
+    with open({log!r}, "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\\n")
+label = Path(target).stem if verb == "bootstrap" else target.rsplit("/", 1)[-1]
+entry = loaded / label
+if verb == "bootout":
+    if not entry.exists():
+        sys.exit(3)
+    entry.write_text(str({linger_looks}))
+elif verb == "bootstrap":
+    if entry.exists() or (loaded / "refuse").exists():
+        sys.exit(5)
+    entry.write_text("running")
+elif verb == "print":
+    if not entry.exists():
+        sys.exit(113)
+    state = entry.read_text()
+    if state == "0":
+        entry.unlink()
+        sys.exit(113)
+    if state.isdigit():
+        entry.write_text(str(int(state) - 1))
+"""
+
+
+def _fake_launchctl(home: Path, *, loaded: tuple[str, ...] = (), linger_looks: int = 0) -> Path:
+    """A launchctl that keeps which services are loaded, like launchd answers it.
+
+    A booted-out service stays loaded for `linger_looks` more looks with `print`, and bootstrap refuses a label
+    still loaded with exit 5, as launchd does while a service with open terminals is stopping. Every call but
+    `print` is written to <home's parent>/launchctl.log.
+    """
+    state = home.parent / "launchd"
+    state.mkdir()
+    for label in loaded:
+        (state / label).write_text("running")
+    fake = home.parent / "launchctl"
+    fake.write_text(FAKE_LAUNCHCTL.format(python=sys.executable, loaded=str(state),
+                                          log=str(home.parent / "launchctl.log"), linger_looks=linger_looks))
+    fake.chmod(0o755)
+    return fake
+
 
 @pytest.fixture()
 def switched(made_up: tuple[Path, Platform]) -> tuple[Platform, object, Path]:
@@ -69,11 +118,7 @@ def switched(made_up: tuple[Path, Platform]) -> tuple[Platform, object, Path]:
     (platform.root / "config/platform/cutover.toml").write_text(PERSON)
     manifest = load(manifest_dir, platform.root / "config/platform")
     build.build(manifest, platform, envs=False)
-    log = home.parent / "launchctl.log"
-    fake = home.parent / "launchctl"
-    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
-    fake.chmod(0o755)
-    return platform, manifest, fake
+    return platform, manifest, _fake_launchctl(home)
 
 
 def _snapshot(path: Path) -> dict[str, str]:
@@ -167,7 +212,9 @@ def test_blockers_name_running_sessions_except_the_allowed_ones(made_up: tuple[P
     assert cutover.blockers(manifest, platform, allowed_pids=frozenset({111, 222})) == []
 
 
-def test_a_replaced_service_is_stopped_first_and_its_plist_comes_back_on_rollback(made_up: tuple[Path, Platform]) -> None:
+@pytest.fixture()
+def replaced(made_up: tuple[Path, Platform]) -> tuple[Platform, object]:
+    """A built platform whose machine service com.example.old stands in for the product's com.example.tool."""
     manifest_dir, platform = made_up
     home = platform.home
     (platform.root / "config/platform/services.toml").write_text(
@@ -179,10 +226,15 @@ def test_a_replaced_service_is_stopped_first_and_its_plist_comes_back_on_rollbac
     (agents / "com.example.old.plist").write_text("before the platform\n")
     manifest = load(manifest_dir, platform.root / "config/platform")
     build.build(manifest, platform, envs=False)
+    return platform, manifest
+
+
+def test_a_replaced_service_is_stopped_first_and_its_plist_comes_back_on_rollback(replaced: tuple[Platform, object]) -> None:
+    platform, manifest = replaced
+    home = platform.home
+    agents = home / "Library/LaunchAgents"
     log = home.parent / "launchctl.log"
-    fake = home.parent / "launchctl"
-    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
-    fake.chmod(0o755)
+    fake = _fake_launchctl(home)
 
     cutover.cutover(manifest, platform, launchctl=str(fake))
 
@@ -204,3 +256,44 @@ def test_a_copy_fills_an_empty_folder_the_build_made(switched: tuple[Platform, o
     cutover.cutover(manifest, platform, launchctl=str(fake))
 
     assert json.loads((platform.root / "state/tool/data/bindings.json").read_text())["jsonl_path"]
+
+
+def test_a_stopping_service_is_waited_for_before_its_label_starts_again(replaced: tuple[Platform, object]) -> None:
+    platform, manifest = replaced
+    fake = _fake_launchctl(platform.home, loaded=("com.example.old",), linger_looks=3)
+    loaded = platform.home.parent / "launchd"
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    assert (loaded / "com.example.old").read_text() == "running"
+
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert (loaded / "com.example.old").read_text() == "running"
+
+
+def test_a_service_that_never_leaves_launchd_stops_the_cutover(replaced: tuple[Platform, object], monkeypatch) -> None:
+    platform, manifest = replaced
+    fake = _fake_launchctl(platform.home, loaded=("com.example.old",), linger_looks=1_000_000)
+    monkeypatch.setattr(cutover, "STOP_WAIT_S", 0.3)
+
+    with pytest.raises(cutover.CutoverError, match="com.example.old: still loaded"):
+        cutover.cutover(manifest, platform, launchctl=str(fake))
+
+
+def test_a_rollback_that_cannot_start_a_service_again_stops_and_resumes(replaced: tuple[Platform, object]) -> None:
+    platform, manifest = replaced
+    fake = _fake_launchctl(platform.home, loaded=("com.example.old",))
+    loaded = platform.home.parent / "launchd"
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+    (loaded / "refuse").write_text("")
+
+    with pytest.raises(cutover.CutoverError, match="bootstrap com.example.old: exited 5"):
+        cutover.rollback(platform, launchctl=str(fake))
+    assert not (loaded / "com.example.old").exists()
+
+    (loaded / "refuse").unlink()
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert (loaded / "com.example.old").read_text() == "running"
+    assert (platform.home / "Library/LaunchAgents/com.example.old.plist").read_text() == "before the platform\n"
