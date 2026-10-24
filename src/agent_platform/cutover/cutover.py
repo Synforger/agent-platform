@@ -92,7 +92,30 @@ def blockers(manifest: Manifest, platform: Platform, *, process_names: tuple[str
             problems.append(f"{name} is running (pid {' '.join(running)}): end every session first")
     if not (platform.staged_dir() / "links.json").is_file():
         problems.append("nothing is staged: run `platform build` first")
+    problems += missing_sources(manifest, platform)
     return problems
+
+
+def missing_sources(manifest: Manifest, platform: Platform) -> list[str]:
+    """What a step not yet done reads from the home and does not find there (an empty list means none).
+
+    Such a step stops the cutover only when it is reached, after the services were stopped; found before
+    the start, nothing is stopped. Steps already done are skipped, so a cutover that stopped can resume.
+    """
+    done = {entry["id"] for entry in _load_record(platform)}
+    missing = []
+    for step in plan(manifest, platform):
+        if step.id in done:
+            continue
+        if step.kind in {"copy", "move"}:
+            source = platform.in_home(step.detail["from"])
+        elif step.kind == "rewrite" and step.detail["file"].startswith("~/"):
+            source = platform.in_home(step.detail["file"])
+        else:
+            continue
+        if not source.exists():
+            missing.append(f"{step.id}: {source} does not exist")
+    return missing
 
 
 def cutover(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:

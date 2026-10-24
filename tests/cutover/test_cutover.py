@@ -212,6 +212,31 @@ def test_blockers_name_running_sessions_except_the_allowed_ones(made_up: tuple[P
     assert cutover.blockers(manifest, platform, allowed_pids=frozenset({111, 222})) == []
 
 
+def test_blockers_name_what_a_step_would_not_find_before_anything_is_stopped(
+        switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    home = platform.home
+    (home / "old-state/data/bindings.json").unlink()
+    (home / "old-state/data").rmdir()
+    (home / ".zshrc").unlink()
+
+    assert cutover.blockers(manifest, platform, process_names=()) == [
+        f"copy:~/old-state/data: {home / 'old-state/data'} does not exist",
+        f"rewrite:~/.zshrc: {home / '.zshrc'} does not exist"]
+    assert not (home.parent / "launchctl.log").exists()
+
+
+def test_blockers_skip_the_sources_of_steps_already_done(switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    (platform.root / "state/refuse").write_text("")
+    with pytest.raises(cutover.CutoverError, match="run:settings"):
+        cutover.cutover(manifest, platform, launchctl=str(fake))
+    (platform.home / "body").unlink()
+    (platform.home / ".zshrc").unlink()
+
+    assert cutover.blockers(manifest, platform, process_names=()) == []
+
+
 @pytest.fixture()
 def replaced(made_up: tuple[Path, Platform]) -> tuple[Platform, object]:
     """A built platform whose machine service com.example.old stands in for the product's com.example.tool."""
