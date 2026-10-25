@@ -12,7 +12,7 @@ import tomllib
 from pathlib import Path
 
 from agent_platform.build._internal import render
-from agent_platform.core.manifest import Manifest
+from agent_platform.core.manifest import Manifest, RepoEntry
 from agent_platform.core.platform import Platform
 
 CLONE_SETTINGS = "config/platform/clone.toml"
@@ -69,36 +69,36 @@ def clone_repos(manifest: Manifest, platform: Platform) -> list[str]:
 
 def sync_envs(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
     """Build each tool's environment at <root>/envs/<tool>/ with uv."""
-    lines = []
-    for repo in manifest.repos:
-        if not repo.env or repo.adopt:
-            continue
-        project = platform.repo_dir(repo)
-        if not (project / "pyproject.toml").is_file():
-            raise BuildError(f"env {repo.name}: {project} has no pyproject.toml")
-        environment = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(platform.env_dir(manifest, repo.name))}
-        extras = [flag for extra in repo.extras for flag in ("--extra", extra)]
-        _run([uv, "sync", "-q", "--project", str(project), *extras], f"env {repo.name}", environment)
-        lines.append(f"env     {manifest.envs}/{repo.name}/" + (f" (+{', '.join(repo.extras)})" if repo.extras else ""))
-    return lines
+    return [sync_env(manifest, platform, repo, uv) for repo in manifest.repos if repo.env and not repo.adopt]
+
+
+def sync_env(manifest: Manifest, platform: Platform, repo: RepoEntry, uv: str) -> str:
+    """Bring one tool's environment in line with its pyproject.toml and uv.lock, and return the line for it."""
+    project = platform.repo_dir(repo)
+    if not (project / "pyproject.toml").is_file():
+        raise BuildError(f"env {repo.name}: {project} has no pyproject.toml")
+    environment = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(platform.env_dir(manifest, repo.name))}
+    extras = [flag for extra in repo.extras for flag in ("--extra", extra)]
+    _run([uv, "sync", "-q", "--project", str(project), *extras], f"env {repo.name}", environment)
+    return f"env     {manifest.envs}/{repo.name}/" + (f" (+{', '.join(repo.extras)})" if repo.extras else "")
 
 
 def prepare_repos(manifest: Manifest, platform: Platform) -> list[str]:
     """Run each repository's `prepare` command (e.g. building a web front end) in the repository, in its environment."""
-    lines = []
-    for repo in manifest.repos:
-        if not repo.prepare or repo.adopt:
-            continue
-        environment = {**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)}
-        if repo.env:
-            environment["UV_PROJECT_ENVIRONMENT"] = str(platform.env_dir(manifest, repo.name))
-        done = subprocess.run(list(repo.prepare), cwd=platform.repo_dir(repo), capture_output=True, text=True,
-                              env=environment)
-        if done.returncode != 0:
-            raise BuildError(f"prepare {repo.name}: {' '.join(repo.prepare)} exited {done.returncode}: "
-                             f"{(done.stderr or done.stdout).strip()[-500:]}")
-        lines.append(f"prepare {repo.path} ({' '.join(repo.prepare)})")
-    return lines
+    return [prepare_repo(manifest, platform, repo) for repo in manifest.repos if repo.prepare and not repo.adopt]
+
+
+def prepare_repo(manifest: Manifest, platform: Platform, repo: RepoEntry) -> str:
+    """Run one repository's `prepare` command in the repository and its environment, and return the line for it."""
+    environment = {**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)}
+    if repo.env:
+        environment["UV_PROJECT_ENVIRONMENT"] = str(platform.env_dir(manifest, repo.name))
+    done = subprocess.run(list(repo.prepare), cwd=platform.repo_dir(repo), capture_output=True, text=True,
+                          env=environment)
+    if done.returncode != 0:
+        raise BuildError(f"prepare {repo.name}: {' '.join(repo.prepare)} exited {done.returncode}: "
+                         f"{(done.stderr or done.stdout).strip()[-500:]}")
+    return f"prepare {repo.path} ({' '.join(repo.prepare)})"
 
 
 def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
