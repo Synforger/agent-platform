@@ -10,7 +10,9 @@
 label = "com.claudepwa.backend"
 tool = "claude-pwa-client"
 working_directory = "{root}/tools/claude-pwa-client"
-program = ["{env}/bin/uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8766"]
+# Screens stay connected over websockets; without a limit uvicorn waits for them until launchd kills it 5 s in.
+program = ["{env}/bin/uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8766",
+           "--timeout-graceful-shutdown", "3"]
 logs = "{root}/state/claude-pwa-client/logs/backend"
 keep_alive = true
 
@@ -30,3 +32,13 @@ program = ["/bin/bash", "{root}/tools/guard-dispatcher/scripts/weekly-audit.sh"]
 logs = "{root}/state/guard/audit/launchd-weekly-audit"
 keep_alive = false
 calendar = { Weekday = 0, Hour = 0, Minute = 0 }
+
+# Keeps each auto-updated checkout (repos.toml) at its branch's head on this machine, every 10 minutes.
+[[service]]
+label = "com.synforger.platform-update"
+tool = "platform"
+working_directory = "{root}/manifest"
+program = ["{root}/manifest/bin/platform", "update"]
+logs = "{root}/state/platform/logs/update"
+keep_alive = false
+interval = 600

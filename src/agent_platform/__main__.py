@@ -1,15 +1,17 @@
-"""The `platform` command: read the arguments and call build, check, cutover or rollback.
+"""The `platform` command: read the arguments and call build, check, cutover, rollback or update.
 
 Called by bin/platform. Exit status 0 when the step finished clean, 1 when it found or hit a problem.
 """
 import argparse
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from agent_platform.build import build as build_step
 from agent_platform.check import check as check_step
 from agent_platform.cutover import cutover as cutover_step
+from agent_platform.update import update as update_step
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
 
@@ -33,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     cutover_parser.add_argument("--allow-pid", type=int, action="append", default=[],
                                 help="a Claude Code process that may keep running (the session driving the cutover)")
     commands.add_parser("rollback", help="undo every cutover step done so far, newest first (resumes if stopped)")
+    commands.add_parser("update", help="bring each auto-updated checkout to its branch's head, with what the change needs")
     args = parser.parse_args(argv)
 
     home = Path(args.home).expanduser() if args.home else Path.home()
@@ -62,6 +65,12 @@ def main(argv: list[str] | None = None) -> int:
         return _report(lambda: cutover_step.cutover(manifest, platform, launchctl=launchctl), "cutover")
     if args.command == "rollback":
         return _report(lambda: cutover_step.rollback(platform, launchctl=launchctl), "rollback")
+    if args.command == "update":
+        lines, failures = update_step.update(manifest, platform, launchctl=launchctl)
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        for line in lines:
+            print(f"{stamp} {line}")
+        return 1 if failures else 0
     problems = check_step.check_build(manifest, platform, launchctl=launchctl)
     for problem in problems:
         print(problem)

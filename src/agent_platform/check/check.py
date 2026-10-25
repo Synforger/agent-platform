@@ -3,10 +3,10 @@
 Called by `platform check`; it reads the platform and runs read-only git, Python and launchctl probes.
 """
 import json
-import os
 import subprocess
 from pathlib import Path
 
+from agent_platform._common import launchd
 from agent_platform.check._internal import template_drift
 from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
@@ -142,12 +142,12 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
     for service in manifest.services:
         if f"start:{service.label}" not in done:
             continue
-        shown = subprocess.run([launchctl, "print", f"gui/{os.getuid()}/{service.label}"],
+        shown = subprocess.run([launchctl, "print", f"{launchd.domain()}/{service.label}"],
                                capture_output=True, text=True)
         if shown.returncode != 0:
             problems.append(f"service not loaded: {service.label}")
             continue
-        fields = _launchd_fields(shown.stdout)
+        fields = launchd.print_fields(shown.stdout)
         if not service.keep_alive:
             continue
         log = platform.expand(service.logs) + ".err"
@@ -160,16 +160,6 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
             problems.append(f"service keeps restarting: {service.label} "
                             f"({fields['runs']} starts, last exit {last_exit}; see {log})")
     return problems
-
-
-def _launchd_fields(text: str) -> dict[str, str]:
-    """The top-level `name = value` lines of `launchctl print` (nested blocks are left out)."""
-    fields = {}
-    for line in text.splitlines():
-        if line.startswith("\t") and not line.startswith("\t\t") and " = " in line:
-            name, value = line.strip().split(" = ", 1)
-            fields.setdefault(name, value)
-    return fields
 
 
 def _shipped(manifest: Manifest, platform: Platform, name: str) -> dict[str, Path]:

@@ -9,7 +9,6 @@ stopped and a rollback undoes exactly what was done, newest first.
 import copy
 import json
 import os
-import plistlib
 import shutil
 import subprocess
 import time
@@ -17,6 +16,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_platform._common import launchd
 from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
@@ -49,8 +49,8 @@ def plan(manifest: Manifest, platform: Platform) -> list[Step]:
     labels = [service.label for service in manifest.services]
     steps = [Step(f"stop:{label}", "stop", {"label": label}) for label in labels]
     # Copies first: a copy may read from inside a checkout that a move then takes away.
-    for copy in person.get("copy", []):
-        steps.append(Step(f"copy:{copy['from']}", "copy", copy))
+    for entry in person.get("copy", []):
+        steps.append(Step(f"copy:{entry['from']}", "copy", entry))
     for move in person.get("move", []):
         steps.append(Step(f"move:{move['from']}", "move", move))
     for move in person.get("move", []):
@@ -355,7 +355,7 @@ def _start_service(launchctl: str, label: str, platform: Platform, *, missing_ok
         if missing_ok:
             return
         raise CutoverError(f"bootstrap {label}: {plist_path} is missing")
-    done = subprocess.run([launchctl, "bootstrap", _domain(), str(plist_path)], capture_output=True, text=True)
+    done = subprocess.run([launchctl, "bootstrap", launchd.domain(), str(plist_path)], capture_output=True, text=True)
     if done.returncode != 0:
         raise CutoverError(f"bootstrap {label}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
 
@@ -365,18 +365,13 @@ def _stop_service(launchctl: str, label: str) -> None:
 
     A service that was not loaded counts as stopped, so bootout's own exit status is not looked at.
     """
-    target = f"{_domain()}/{label}"
+    target = f"{launchd.domain()}/{label}"
     subprocess.run([launchctl, "bootout", target], capture_output=True, text=True)
     deadline = time.monotonic() + STOP_WAIT_S
     while subprocess.run([launchctl, "print", target], capture_output=True).returncode == 0:
         if time.monotonic() > deadline:
             raise CutoverError(f"bootout {label}: still loaded {STOP_WAIT_S:g} s after bootout")
         time.sleep(STOP_LOOK_INTERVAL_S)
-
-
-def _domain() -> str:
-    """The user's launchd domain, where LaunchAgents run."""
-    return f"gui/{os.getuid()}"
 
 
 def _make_parents(folder: Path) -> list[str]:
