@@ -110,6 +110,9 @@ def switched(made_up: tuple[Path, Platform]) -> tuple[Platform, object, Path]:
     for name in (old_key, old_key + "-projects-x", "-elsewhere"):
         (projects / name).mkdir(parents=True)
         (projects / name / "s.jsonl").write_text("{}\n")
+    _write_claude_state(home, {str(body): {"hasTrustDialogAccepted": True, "allowedTools": ["Bash"]},
+                               str(body / "projects/x"): {"hasTrustDialogAccepted": True},
+                               "/elsewhere": {"hasTrustDialogAccepted": False}})
     (home / "old-state/data").mkdir(parents=True)
     (home / "old-state/data/bindings.json").write_text(json.dumps({"jsonl_path": f"{projects}/{old_key}/s.jsonl"}))
     (home / ".zshrc").write_text("alias body='cd ~/body && ./start'\n")
@@ -119,6 +122,16 @@ def switched(made_up: tuple[Path, Platform]) -> tuple[Platform, object, Path]:
     manifest = load(manifest_dir, platform.root / "config/platform")
     build.build(manifest, platform, envs=False)
     return platform, manifest, _fake_launchctl(home)
+
+
+def _write_claude_state(home: Path, projects: dict) -> None:
+    """Claude Code's state file of the default config folder, written the way the cutover writes it."""
+    (home / ".claude.json").write_text(json.dumps({"numStartups": 3, "projects": projects}, indent=2) + "\n")
+
+
+def _claude_projects(home: Path) -> dict:
+    """The projects in Claude Code's state file of the default config folder."""
+    return json.loads((home / ".claude.json").read_text())["projects"]
 
 
 def _snapshot(path: Path) -> dict[str, str]:
@@ -166,6 +179,54 @@ def test_cutover_switches_everything_and_rollback_restores_the_home(switched: tu
     assert not (platform.root / "state/tool/data").exists()
     assert not (platform.root / "state/settings.txt").exists()
     assert sorted(p.name for p in (home / ".claude/projects").iterdir()) == sorted(["-elsewhere", old_key, old_key + "-projects-x"])
+
+
+def test_a_moved_checkout_keeps_what_claude_code_knew_about_it(switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    home, new = platform.home, platform.root / "agents/body"
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    projects = _claude_projects(home)
+    assert projects[str(new)] == {"hasTrustDialogAccepted": True, "allowedTools": ["Bash"]}
+    assert projects[str(new / "projects/x")] == {"hasTrustDialogAccepted": True}
+    assert projects[str(home / "body")]["hasTrustDialogAccepted"] is True
+    assert str(platform.root / "elsewhere") not in projects
+
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert sorted(_claude_projects(home)) == sorted([str(home / "body"), str(home / "body/projects/x"), "/elsewhere"])
+
+
+def test_a_checkout_trusted_through_a_folder_above_it_is_trusted_where_it_moves(
+        switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    home, new = platform.home, platform.root / "agents/body"
+    _write_claude_state(home, {str(home): {"hasTrustDialogAccepted": True}})
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    assert _claude_projects(home)[str(new)] == {"hasTrustDialogAccepted": True}
+
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert _claude_projects(home) == {str(home): {"hasTrustDialogAccepted": True}}
+
+
+def test_an_entry_already_at_the_new_path_is_kept_and_only_its_trust_is_set_and_undone(
+        switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    home, new = platform.home, platform.root / "agents/body"
+    _write_claude_state(home, {str(home / "body"): {"hasTrustDialogAccepted": True},
+                               str(new): {"hasTrustDialogAccepted": False, "lastSessionId": "s1"}})
+
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+
+    assert _claude_projects(home)[str(new)] == {"hasTrustDialogAccepted": True, "lastSessionId": "s1"}
+
+    cutover.rollback(platform, launchctl=str(fake))
+
+    assert _claude_projects(home)[str(new)] == {"hasTrustDialogAccepted": False, "lastSessionId": "s1"}
 
 
 def test_a_stopped_cutover_resumes_where_it_stopped(switched: tuple[Platform, object, Path]) -> None:

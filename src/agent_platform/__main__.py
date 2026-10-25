@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         return _report(lambda: cutover_step.cutover(manifest, platform, launchctl=launchctl), "cutover")
     if args.command == "rollback":
         return _report(lambda: cutover_step.rollback(platform, launchctl=launchctl), "rollback")
-    problems = check_step.check_build(manifest, platform)
+    problems = check_step.check_build(manifest, platform, launchctl=launchctl)
     for problem in problems:
         print(problem)
     for line in check_step.drift_lines(manifest, platform):

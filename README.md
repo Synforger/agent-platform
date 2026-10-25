@@ -31,9 +31,26 @@ A tool given `AGENT_PLATFORM_ROOT` builds its own paths as `<root>/<role>/<tool>
 bin/platform build              # folders, clones, environments, and the entry points staged under state/platform/staged/
 bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
+bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
+bin/platform rollback           # undo every switch-over step done so far
 ```
 
 `build` writes only under the platform root. The home is left as it is until a switch-over installs what is staged.
+
+## Switching a machine over
+
+A machine that already runs the tools and agents from their old places switches over with `platform cutover`. What to move, copy and rewrite on that machine is listed in `config/platform/cutover.toml`; `platform cutover --plan` prints every step. Every step records how to undo it, so a switch-over that stops resumes where it stopped, and `platform rollback` puts the home back.
+
+When a checkout that Claude Code runs in moves (a `[[move]]`), the switch-over also brings Claude Code's view of it along, for every config folder named in `claude_config_dirs`:
+
+```toml
+claude_config_dirs = ["~/.claude"]
+```
+
+- the conversation folders under `<config folder>/projects/` are renamed to the new path
+- what Claude Code kept about the old path (whether it trusts the folder, its allowed tools) is copied to the new path, so a session started there does not stop at the question whether to trust the folder
+
+After a switch-over, `platform check` also names a moved checkout that a config folder trusted at the old path and does not trust at the new one, and a service the switch-over started that is not loaded, not running, or keeps exiting and starting again, with the log to read.
 
 The guard's entry points in the home (`~/.git-hooks/` and `~/.local/bin/gh`) are not in `layout.toml`. The guard's own `scripts/bootstrap-machine.sh` writes them, and a machine's switch-over runs it once the guard's repository is in place, so the guard can rearrange its files without the manifest falling behind.
 
