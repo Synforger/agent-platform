@@ -51,7 +51,7 @@ claude_config_dirs = ["~/.claude"]
 - the conversation folders under `<config folder>/projects/` are renamed to the new path
 - what Claude Code kept about the old path (whether it trusts the folder, its allowed tools) is copied to the new path, so a session started there does not stop at the question whether to trust the folder
 
-After a switch-over, `platform check` also names a moved checkout that a config folder trusted at the old path and does not trust at the new one, and a service the switch-over started that is not loaded, not running, or keeps exiting and starting again, with the log to read.
+After a switch-over, `platform check` also names a moved checkout that a config folder trusted at the old path and does not trust at the new one, and a service the switch-over started that is not loaded, not running, or keeps exiting and starting again, with the log to read. It also names a link or command in the home that does not lead where the build staged it, such as one still pointing at a checkout's old place.
 
 The guard's entry points in the home (`~/.git-hooks/` and `~/.local/bin/gh`) are not in `layout.toml`. The guard's own `scripts/bootstrap-machine.sh` writes them, and a machine's switch-over runs it once the guard's repository is in place, so the guard can rearrange its files without the manifest falling behind.
 
