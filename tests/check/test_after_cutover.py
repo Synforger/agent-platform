@@ -1,0 +1,133 @@
+"""What check names once a made-up machine is switched over: untrusted moved checkouts and services that are down."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from agent_platform.check import check
+from agent_platform.core.manifest import load
+from agent_platform.core.platform import Platform
+
+PERSON = """
+claude_config_dirs = ["~/.claude", "~/.claude-work"]
+
+[[move]]
+from = "~/body"
+to = "agents/body"
+"""
+
+FAKE_LAUNCHCTL = """#!{python}
+import sys
+from pathlib import Path
+
+shown = Path({shown!r}) / sys.argv[-1].rsplit("/", 1)[-1]
+if not shown.exists():
+    sys.exit(113)
+print(shown.read_text())
+"""
+
+RUNNING = "\tstate = running\n\truns = 1\n\tpid = 42\n\tlast exit code = (never exited)\n"
+
+
+def _launchd(state: str, runs: int, last_exit: str) -> str:
+    """What `launchctl print` shows of a service, with a nested block that must not be read as the service's state."""
+    return (f"gui/501/x = {{\n\tstate = {state}\n\tendpoints = {{\n\t\tstate = active\n\t}}\n"
+            f"\truns = {runs}\n\tlast exit code = {last_exit}\n}}\n")
+
+
+@pytest.fixture()
+def switched(made_up: tuple[Path, Platform]) -> tuple[object, Platform, Path]:
+    """A platform whose record says the body moved and both services started, and a launchctl that shows them."""
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/cutover.toml").write_text(PERSON)
+    (platform.root / "state/platform").mkdir(parents=True)
+    done = ["move:~/body", "start:com.example.tool", "start:com.example.weekly"]
+    (platform.root / "state/platform/cutover.json").write_text(
+        json.dumps([{"id": step, "kind": step.split(":")[0], "undo": {}} for step in done]))
+    shown = platform.home.parent / "shown"
+    shown.mkdir()
+    (shown / "com.example.tool").write_text(RUNNING)
+    (shown / "com.example.weekly").write_text(_launchd("not running", 3, "0"))
+    fake = platform.home.parent / "launchctl"
+    fake.write_text(FAKE_LAUNCHCTL.format(python=sys.executable, shown=str(shown)))
+    fake.chmod(0o755)
+    return load(manifest_dir, platform.root / "config/platform"), platform, fake
+
+
+def _claude_state(path: Path, trusted: list[Path]) -> None:
+    """A Claude Code state file that trusts the given folders."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"projects": {str(folder): {"hasTrustDialogAccepted": True} for folder in trusted}}))
+
+
+def _problems(switched: tuple[object, Platform, Path]) -> list[str]:
+    """What the two checks added for a switched-over machine name."""
+    manifest, platform, fake = switched
+    return check._trust(platform) + check._services(manifest, platform, str(fake))
+
+
+def test_a_switched_machine_with_everything_up_and_trusted_is_clean(switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    _claude_state(platform.home / ".claude.json", [platform.home / "body", platform.root / "agents/body"])
+
+    assert _problems(switched) == []
+
+
+def test_a_moved_checkout_that_lost_its_trust_is_named_for_each_config_folder(
+        switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    home, new = platform.home, platform.root / "agents/body"
+    _claude_state(home / ".claude.json", [home / "body"])
+    _claude_state(home / ".claude-work/.claude.json", [home / "body"])
+
+    assert _problems(switched) == [
+        f"claude does not trust {new} in ~/.claude (it trusted {home / 'body'}): "
+        "a session started there stops at the trust question",
+        f"claude does not trust {new} in ~/.claude-work (it trusted {home / 'body'}): "
+        "a session started there stops at the trust question"]
+
+
+def test_trust_through_a_folder_above_counts_and_an_untrusted_old_path_is_not_named(
+        switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    _claude_state(platform.home / ".claude.json", [platform.home / "body", platform.root])
+    _claude_state(platform.home / ".claude-work/.claude.json", [])
+
+    assert _problems(switched) == []
+
+
+def test_nothing_is_named_before_the_cutover_moved_or_started_anything(switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    _claude_state(platform.home / ".claude.json", [platform.home / "body"])
+    (platform.home.parent / "shown/com.example.tool").unlink()
+    (platform.root / "state/platform/cutover.json").write_text("[]")
+
+    assert _problems(switched) == []
+
+
+@pytest.mark.parametrize(("shown", "problem"), [
+    (None, "service not loaded: com.example.tool"),
+    (_launchd("spawn scheduled", 7477, "1"), "service not running: com.example.tool "
+     "(state spawn scheduled, last exit 1; see {root}/state/tool/logs/serve.err)"),
+    (_launchd("running", 7477, "1"), "service keeps restarting: com.example.tool "
+     "(7477 starts, last exit 1; see {root}/state/tool/logs/serve.err)"),
+])
+def test_a_resident_service_that_is_down_or_keeps_failing_is_named(
+        switched: tuple[object, Platform, Path], shown: str | None, problem: str) -> None:
+    _, platform, _ = switched
+    tool = platform.home.parent / "shown/com.example.tool"
+    tool.unlink()
+    if shown is not None:
+        tool.write_text(shown)
+
+    assert _problems(switched) == [problem.format(root=platform.root)]
+
+
+def test_a_service_restarted_on_purpose_is_not_named(switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    # A kickstart -k leaves a signal and no exit code, as launchd shows a service it killed and started again.
+    (platform.home.parent / "shown/com.example.tool").write_text(
+        "gui/501/x = {\n\tstate = running\n\truns = 2\n\tlast terminating signal = Killed: 9\n}\n")
+
+    assert _problems(switched) == []

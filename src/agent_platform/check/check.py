@@ -1,17 +1,20 @@
 """Check a built platform against its manifest: list what is missing or wrong, and count each repository's drift from its template.
 
-Called by `platform check`; it reads the platform and runs read-only git and Python probes.
+Called by `platform check`; it reads the platform and runs read-only git, Python and launchctl probes.
 """
 import json
+import os
 import subprocess
 from pathlib import Path
 
 from agent_platform.check._internal import template_drift
+from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
+from agent_platform.cutover import cutover
 
 
-def check_build(manifest: Manifest, platform: Platform) -> list[str]:
+def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
     """Every problem found, one line each (an empty list means the build is whole)."""
     problems = []
     problems += _folders(manifest, platform)
@@ -19,6 +22,8 @@ def check_build(manifest: Manifest, platform: Platform) -> list[str]:
     problems += _envs(manifest, platform)
     problems += _staged(manifest, platform)
     problems += _templates(manifest, platform)
+    problems += _trust(platform)
+    problems += _services(manifest, platform, launchctl)
     return problems
 
 
@@ -104,6 +109,67 @@ def _templates(manifest: Manifest, platform: Platform) -> list[str]:
         except template_drift.TemplateError as error:
             problems.append(f"template unusable for {repo.path}: {error}")
     return problems
+
+
+def _trust(platform: Platform) -> list[str]:
+    """Moved checkouts that a Claude Code config folder trusted at the old path and does not trust now.
+
+    A session started in such a checkout stops at the question whether to trust the folder, so a tab that
+    starts one unattended never comes up.
+    """
+    person = cutover.person_plan(platform)
+    done = cutover.done_steps(platform)
+    problems = []
+    for move in person.get("move", []):
+        if f"move:{move['from']}" not in done:
+            continue
+        old, new = platform.in_home(move["from"]), platform.root / move["to"]
+        for config_dir in person.get("claude_config_dirs", []):
+            path = claude_code.state_file(platform, config_dir)
+            if path is None:
+                continue
+            state = claude_code.load_state(path)
+            if claude_code.is_trusted(state, old) and not claude_code.is_trusted(state, new):
+                problems.append(f"claude does not trust {new} in {config_dir} (it trusted {old}): "
+                                f"a session started there stops at the trust question")
+    return problems
+
+
+def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[str]:
+    """Services the cutover started that are not loaded, not running, or keep exiting and starting again."""
+    done = cutover.done_steps(platform)
+    problems = []
+    for service in manifest.services:
+        if f"start:{service.label}" not in done:
+            continue
+        shown = subprocess.run([launchctl, "print", f"gui/{os.getuid()}/{service.label}"],
+                               capture_output=True, text=True)
+        if shown.returncode != 0:
+            problems.append(f"service not loaded: {service.label}")
+            continue
+        fields = _launchd_fields(shown.stdout)
+        if not service.keep_alive:
+            continue
+        log = platform.expand(service.logs) + ".err"
+        last_exit = fields.get("last exit code", "")
+        failed = last_exit.lstrip("-").isdigit() and int(last_exit) != 0
+        if fields.get("state") != "running":
+            problems.append(f"service not running: {service.label} "
+                            f"(state {fields.get('state', 'unknown')}, last exit {last_exit or 'none'}; see {log})")
+        elif int(fields.get("runs", "1")) > 1 and failed:
+            problems.append(f"service keeps restarting: {service.label} "
+                            f"({fields['runs']} starts, last exit {last_exit}; see {log})")
+    return problems
+
+
+def _launchd_fields(text: str) -> dict[str, str]:
+    """The top-level `name = value` lines of `launchctl print` (nested blocks are left out)."""
+    fields = {}
+    for line in text.splitlines():
+        if line.startswith("\t") and not line.startswith("\t\t") and " = " in line:
+            name, value = line.strip().split(" = ", 1)
+            fields.setdefault(name, value)
+    return fields
 
 
 def _shipped(manifest: Manifest, platform: Platform, name: str) -> dict[str, Path]:

@@ -6,6 +6,7 @@ Called by `platform cutover` and `platform rollback`. The steps come from the pe
 it in <root>/state/platform/cutover.json before the next step starts, so a stopped cutover resumes where it
 stopped and a rollback undoes exactly what was done, newest first.
 """
+import copy
 import json
 import os
 import plistlib
@@ -16,6 +17,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
 
@@ -43,7 +45,7 @@ class Step:
 
 def plan(manifest: Manifest, platform: Platform) -> list[Step]:
     """Every step of this machine's cutover, in order."""
-    person = _read_toml(platform.root / PLAN_FILE)
+    person = person_plan(platform)
     labels = [service.label for service in manifest.services]
     steps = [Step(f"stop:{label}", "stop", {"label": label}) for label in labels]
     # Copies first: a copy may read from inside a checkout that a move then takes away.
@@ -54,6 +56,8 @@ def plan(manifest: Manifest, platform: Platform) -> list[Step]:
     for move in person.get("move", []):
         for config_dir in person.get("claude_config_dirs", []):
             steps.append(Step(f"claude-projects:{config_dir}:{move['from']}", "claude_projects",
+                              {"config_dir": config_dir, "from": move["from"], "to": move["to"]}))
+            steps.append(Step(f"claude-trust:{config_dir}:{move['from']}", "claude_trust",
                               {"config_dir": config_dir, "from": move["from"], "to": move["to"]}))
     for rewrite in person.get("rewrite", []):
         steps.append(Step(f"rewrite:{rewrite['file']}", "rewrite", rewrite))
@@ -116,6 +120,16 @@ def missing_sources(manifest: Manifest, platform: Platform) -> list[str]:
         if not source.exists():
             missing.append(f"{step.id}: {source} does not exist")
     return missing
+
+
+def person_plan(platform: Platform) -> dict:
+    """This machine's cutover.toml (empty when the machine has none)."""
+    return _read_toml(platform.root / PLAN_FILE)
+
+
+def done_steps(platform: Platform) -> set[str]:
+    """The ids of the steps a cutover has done and not rolled back."""
+    return {entry["id"] for entry in _load_record(platform)}
 
 
 def cutover(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
@@ -181,6 +195,8 @@ def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
         return {"to": str(target), "made": made}
     if step.kind == "claude_projects":
         return {"renamed": _rename_claude_projects(platform, detail)}
+    if step.kind == "claude_trust":
+        return _carry_claude_state(platform, detail)
     if step.kind == "rewrite":
         path = _resolve(platform, detail["file"])
         backup = _backup(platform, step.id, path)
@@ -233,6 +249,8 @@ def _undo(entry: dict, platform: Platform, launchctl: str) -> None:
     elif kind == "claude_projects":
         for old, new in reversed(undo["renamed"]):
             Path(new).rename(old)
+    elif kind == "claude_trust" and undo["file"]:
+        _drop_claude_state(Path(undo["file"]), undo)
     elif kind in {"rewrite", "append", "link", "install"}:
         target = Path(undo["file"])
         if target.is_symlink() or target.is_file():
@@ -270,6 +288,56 @@ def _rename_claude_projects(platform: Platform, detail: dict) -> list[tuple[str,
             folder.rename(target)
             renamed.append((str(folder), str(target)))
     return renamed
+
+
+def _carry_claude_state(platform: Platform, detail: dict) -> dict:
+    """Give a moved checkout, and every folder under it, the state Claude Code kept for its old path.
+
+    Entries the new paths already have are kept as they are, except that the moved checkout becomes
+    trusted when its old path was. The old entries stay, so a rollback finds them; the undo removes only
+    what this step added, since Claude Code may have written to the file in between.
+    """
+    path = claude_code.state_file(platform, detail["config_dir"])
+    if path is None:
+        return {"file": None, "added": [], "trusted": {}}
+    state = claude_code.load_state(path)
+    projects = state.setdefault("projects", {})
+    old, new = str(platform.in_home(detail["from"])), str(platform.root / detail["to"])
+    added = []
+    for key in sorted(projects):
+        if key == old or key.startswith(old + "/"):
+            moved = new + key[len(old):]
+            if moved not in projects:
+                projects[moved] = copy.deepcopy(projects[key])
+                added.append(moved)
+    trusted = {}
+    if claude_code.is_trusted(state, Path(old)) and not claude_code.is_trusted(state, Path(new)):
+        if new not in projects:
+            projects[new] = {}
+            added.append(new)
+        else:
+            trusted[new] = projects[new].get(claude_code.TRUST_KEY)
+        projects[new][claude_code.TRUST_KEY] = True
+    if added or trusted:
+        claude_code.save_state(path, state)
+    return {"file": str(path), "added": added, "trusted": trusted}
+
+
+def _drop_claude_state(path: Path, undo: dict) -> None:
+    """Take out of a Claude Code state file what `_carry_claude_state` put in."""
+    if not path.is_file() or not (undo["added"] or undo["trusted"]):
+        return
+    state = claude_code.load_state(path)
+    projects = state.get("projects", {})
+    for key, before in undo["trusted"].items():
+        if key in projects:
+            if before is None:
+                projects[key].pop(claude_code.TRUST_KEY, None)
+            else:
+                projects[key][claude_code.TRUST_KEY] = before
+    for key in undo["added"]:
+        projects.pop(key, None)
+    claude_code.save_state(path, state)
 
 
 def claude_key(path: Path) -> str:
