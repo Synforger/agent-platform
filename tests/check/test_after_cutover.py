@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_platform.build import build
 from agent_platform.check import check
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
@@ -131,3 +132,45 @@ def test_a_service_restarted_on_purpose_is_not_named(switched: tuple[object, Pla
         "gui/501/x = {\n\tstate = running\n\truns = 2\n\tlast terminating signal = Killed: 9\n}\n")
 
     assert _problems(switched) == []
+
+
+@pytest.fixture()
+def staged(switched: tuple[object, Platform, Path]) -> tuple[object, Platform]:
+    """The switched machine with its entry points staged and installed where the build put them."""
+    manifest, platform, _ = switched
+    build.build(manifest, platform, envs=False)
+    for link in json.loads((platform.staged_dir() / "links.json").read_text()):
+        Path(link["at"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(link["at"]).symlink_to(link["to"])
+    command = platform.home / ".local/bin/tool"
+    command.write_bytes((platform.staged_dir() / "bin/tool").read_bytes())
+    return manifest, platform
+
+
+def test_entry_points_installed_as_staged_are_clean(staged: tuple[object, Platform]) -> None:
+    manifest, platform = staged
+
+    assert check._entry_points(manifest, platform) == []
+
+
+def test_an_entry_point_left_at_the_old_place_or_missing_is_named(staged: tuple[object, Platform]) -> None:
+    manifest, platform = staged
+    home, root = platform.home, platform.root
+    (home / ".local/bin/linked").unlink()
+    (home / ".local/bin/linked").symlink_to(home / "old-clone/bin/tool")
+    (home / ".git-hooks/body").unlink()
+    (home / ".local/bin/tool").write_text("#!/bin/sh\nexec old tool\n")
+
+    assert check._entry_points(manifest, platform) == [
+        f"entry point not installed: {home / '.local/bin/linked'} leads to {home / 'old-clone/bin/tool'}, "
+        f"want {root / 'tools/tool/bin/tool'}",
+        f"entry point not installed: {home / '.git-hooks/body'} leads to nothing, want {root / 'agents/body/hooks'}",
+        f"entry point not installed: {home / '.local/bin/tool'} differs from {platform.staged_dir() / 'bin/tool'}"]
+
+
+def test_entry_points_are_not_named_before_a_switch_over(staged: tuple[object, Platform]) -> None:
+    manifest, platform = staged
+    (platform.home / ".local/bin/linked").unlink()
+    (platform.root / "state/platform/cutover.json").write_text("[]")
+
+    assert check._entry_points(manifest, platform) == []

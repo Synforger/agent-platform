@@ -3,6 +3,7 @@
 Called by `platform check`; it reads the platform and runs read-only git, Python and launchctl probes.
 """
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,7 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _templates(manifest, platform)
     problems += _trust(platform)
     problems += _services(manifest, platform, launchctl)
+    problems += _entry_points(manifest, platform)
     return problems
 
 
@@ -159,6 +161,29 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
         elif int(fields.get("runs", "1")) > 1 and failed:
             problems.append(f"service keeps restarting: {service.label} "
                             f"({fields['runs']} starts, last exit {last_exit}; see {log})")
+    return problems
+
+
+def _entry_points(manifest: Manifest, platform: Platform) -> list[str]:
+    """Links and commands in the home that do not lead where the build staged them, once a switch-over has run.
+
+    Checked against the whole staged list, not only the steps the switch-over recorded, so an entry point
+    declared after the switch-over and never installed is named too.
+    """
+    if not cutover.done_steps(platform):
+        return []
+    staged = platform.staged_dir()
+    problems = []
+    links_file = staged / "links.json"
+    for link in json.loads(links_file.read_text(encoding="utf-8")) if links_file.is_file() else []:
+        at = Path(link["at"])
+        now = os.readlink(at) if at.is_symlink() else ("a file" if at.exists() else "nothing")
+        if now != link["to"]:
+            problems.append(f"entry point not installed: {at} leads to {now}, want {link['to']}")
+    for command in manifest.commands:
+        at, want = platform.in_home(f".local/bin/{command.name}"), staged / "bin" / command.name
+        if want.is_file() and (not at.is_file() or at.read_bytes() != want.read_bytes()):
+            problems.append(f"entry point not installed: {at} differs from {want}")
     return problems
 
 

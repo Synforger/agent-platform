@@ -20,6 +20,15 @@ envs = "envs"
 # at `at` (the old one is kept for rollback). The guard is not listed: its own installer (scripts/install.sh, run by
 # scripts/bootstrap-machine.sh) writes ~/.git-hooks and ~/.local/bin/gh, so those links have one source.
 
+# The client's own commands: agents in its tabs talk to other tabs with `tabs`, and drive the phone with `cpc`.
+[[link]]
+at = ".local/bin/tabs"
+to = "tools/claude-pwa-client/bin/tabs"
+
+[[link]]
+at = ".local/bin/cpc"
+to = "tools/claude-pwa-client/bin/cpc"
+
 # Commands written as small scripts into ~/.local/bin: each runs a tool's entry point in the tool's environment.
 [[command]]
 name = "pptx-agent-maker"
