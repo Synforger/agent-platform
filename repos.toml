@@ -9,6 +9,10 @@
 #        `platform check` counts how many of the template's files this repository lacks, changes and keeps
 # adopt  an existing checkout that `platform cutover` moves into place instead of cloning (on a machine
 #        that already has one); `platform build` leaves the path empty for it
+# auto_update true when `platform update` (run by the platform-update service) keeps the running copy at the
+#        head of its branch: it pulls, syncs the environment when pyproject.toml or uv.lock changed, and runs prepare
+# restart_on the paths (files, or folders ending in /) whose change restarts the tool's resident services
+# hold_restart a command that exits 0 while the tool is busy; a restart then waits for a later run
 #
 # A person's own repositories (agents' bodies, tools kept only on their machine) go in
 # <root>/config/platform/repos.toml in the same form; `platform` reads both.
@@ -21,6 +25,10 @@ branch = "develop"
 template = "personal-template"
 env = true
 prepare = ["task", "build"]
+auto_update = true
+restart_on = ["backend/", "pyproject.toml", "uv.lock"]
+# A call runs in its own worker process; restarting the backend would cut it off.
+hold_restart = ["pgrep", "-f", "backend.voice_call.worker"]
 
 [[repo]]
 name = "guard-dispatcher"
@@ -36,6 +44,8 @@ path = "tools/pptx-agent-maker"
 branch = "develop"
 template = "personal-template"
 env = true
+auto_update = true
+restart_on = ["src/", "preview/", "pyproject.toml", "uv.lock"]
 
 [[repo]]
 name = "agent-template"
@@ -62,3 +72,4 @@ name = "manifest"
 url = "git@github.com:Synforger/agent-platform.git"
 path = "manifest"
 branch = "main"
+auto_update = true

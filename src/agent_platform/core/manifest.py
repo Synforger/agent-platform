@@ -20,6 +20,9 @@ class RepoEntry:
     prepare: tuple[str, ...] = ()
     template: str | None = None
     extras: tuple[str, ...] = ()
+    auto_update: bool = False
+    restart_on: tuple[str, ...] = ()
+    hold_restart: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,8 +89,9 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
         envs=layout["envs"],
-        repos=tuple(RepoEntry(**{**entry, "prepare": tuple(entry.get("prepare", ())),
-                                 "extras": tuple(entry.get("extras", ()))}) for entry in repos),
+        repos=tuple(RepoEntry(**{**entry, **{key: tuple(entry.get(key, ()))
+                                             for key in ("prepare", "extras", "restart_on", "hold_restart")}})
+                    for entry in repos),
         links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),

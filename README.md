@@ -33,6 +33,7 @@ bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
 bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
 bin/platform rollback           # undo every switch-over step done so far
+bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs
 ```
 
 `build` writes only under the platform root. The home is left as it is until a switch-over installs what is staged.
@@ -82,6 +83,31 @@ replaces = "com.claudepwa.backend"
 ```
 
 A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
+
+## Keeping every machine up to date
+
+A change merged on GitHub reaches a machine's running copy only once that machine's checkout pulls it, builds it and restarts what runs it. `platform update` does that for every repository marked `auto_update` in `repos.toml`, and the `com.synforger.platform-update` service runs it every 10 minutes on each machine, so no machine is left on an older version because nobody carried the change there.
+
+```toml
+[[repo]]
+name = "claude-pwa-client"
+...
+auto_update = true
+restart_on = ["backend/", "pyproject.toml", "uv.lock"]
+hold_restart = ["pgrep", "-f", "backend.voice_call.worker"]
+```
+
+For each such repository it:
+
+1. leaves the checkout alone, and says so, when it is on another branch, has local changes to tracked files, or has diverged from its branch
+2. fetches the branch and fast-forwards to it
+3. syncs the tool's environment when `pyproject.toml` or `uv.lock` changed (the same sync as `build`, with the machine's `extras`)
+4. runs `prepare` when anything changed
+5. restarts the tool's resident services (`keep_alive`, chosen by `tool`, so a machine's own label that `replaces` the product's is the one restarted) when a path under `restart_on` changed, and waits until each runs and is still the same process a few seconds later
+
+A restart waits while `hold_restart` exits 0, such as during a call. What is left (a held restart, a failed step) is kept in `state/platform/update.json` and done on the next run even when no new commit arrives. A fetch that fails is tried again on the next run, and counts as a failure only after three runs in a row, since another job fetching the same checkout can make one fetch fail on a ref lock. The command prints a line only for what it did, and exits 1 when a repository failed.
+
+`update` does not rewrite plists: a change to `services.toml` or to where an environment lives still needs `build`, then `bootout` and `bootstrap` of that service.
 
 ## Templates
 
