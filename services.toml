@@ -3,7 +3,8 @@
 #
 # {root} is the platform root, {home} the user's home, {uv} the uv found on PATH at build time and {env} the tool's
 # environment. Every service gets AGENT_PLATFORM_ROOT. A tool with an environment runs from {env}/bin/, not `{uv} run`:
-# uv run would hand that environment to every terminal the service opens. Labels match the ones installed before the platform,
+# uv run would hand that environment to every terminal the service opens. launchd starts each program through the platform's
+# launcher, the name macOS asks for permissions under (README, "Permissions"). Labels match the ones installed before the platform,
 # so a cutover replaces each service in place. A person's own services go in <root>/config/platform/services.toml.
 
 [[service]]

@@ -84,6 +84,14 @@ replaces = "com.claudepwa.backend"
 
 A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
 
+## Permissions
+
+macOS asks for a permission (screen recording, files, the microphone, ...) in the name of the process launchd started, and everything that process starts, down to a terminal and the commands typed in it, is judged under that name. Started directly, a Python service makes that name a Python whose path and signature change with each release, so each Python update asks for every permission again and leaves an old row in System Settings.
+
+So launchd starts every service through one small program, `state/platform/launcher/agent-platform`, which runs the service as its child and stays its parent. Each permission is granted once to `agent-platform`, whichever tool or Python asks. `build` compiles it with `clang` (`xcode-select --install`) and signs it, and leaves it as it is while `launcher.c` does not change: a new binary would need every permission granted again, which is also why it sits in `state/` rather than `envs/`. `check` names a service that a machine still starts without it.
+
+A terminal keeps the name it was started under, so tabs inside a tmux server that was already running change over when that server next starts.
+
 ## Keeping every machine up to date
 
 A change merged on GitHub reaches a machine's running copy only once that machine's checkout pulls it, builds it and restarts what runs it. `platform update` does that for every repository marked `auto_update` in `repos.toml`, and the `com.synforger.platform-update` service runs it every 10 minutes on each machine, so no machine is left on an older version because nobody carried the change there.

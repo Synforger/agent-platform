@@ -7,6 +7,9 @@ A service or command of a tool with an environment runs the environment's own ex
 service starts inherits that variable: a terminal it opens would then point another project's `uv run` at the
 service's environment and rebuild it. Without the variable, `uv run` would build a second environment in the
 repository instead, so a tool with an environment that starts from {uv} is refused.
+
+launchd starts every service through the platform's launcher, so macOS asks for permissions in the launcher's name
+and not in that of a Python that changes with each release (see launcher.c).
 """
 from pathlib import Path
 
@@ -28,7 +31,7 @@ def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str
     logs = platform.expand(service.logs, uv, env)
     body = {
         "Label": service.label,
-        "ProgramArguments": [platform.expand(part, uv, env) for part in service.program],
+        "ProgramArguments": [str(platform.launcher_path()), *(platform.expand(part, uv, env) for part in service.program)],
         "WorkingDirectory": platform.expand(service.working_directory, uv, env),
         "EnvironmentVariables": {"PATH": SERVICE_PATH, "AGENT_PLATFORM_ROOT": str(platform.root)},
         "StandardOutPath": logs + ".out",
