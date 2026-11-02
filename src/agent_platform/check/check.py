@@ -89,6 +89,8 @@ def _staged(manifest: Manifest, platform: Platform) -> list[str]:
                 if not (staged / "launchd" / f"{service.label}.plist").is_file()]
     problems += [f"staged command missing: {command.name}" for command in manifest.commands
                  if not (staged / "bin" / command.name).is_file()]
+    if manifest.services and not platform.launcher_path().is_file():
+        problems.append(f"launcher missing: {platform.launcher_path()} (platform build makes it)")
     links_file = staged / "links.json"
     if not links_file.is_file():
         return problems + ["staged links.json missing"]
@@ -150,6 +152,10 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
             problems.append(f"service not loaded: {service.label}")
             continue
         fields = launchd.print_fields(shown.stdout)
+        if fields.get("program") != str(platform.launcher_path()):
+            problems.append(f"service not started through the launcher: {service.label} "
+                            f"(macOS asks for permissions in the name of {fields.get('program', 'unknown')}; "
+                            f"platform build, then bootout and bootstrap it)")
         if not service.keep_alive:
             continue
         log = platform.expand(service.logs) + ".err"

@@ -3,6 +3,7 @@
 Called by `platform build`. It writes only under the platform root; the user's home is left as it is until
 `platform cutover` installs what is staged here.
 """
+import hashlib
 import json
 import os
 import plistlib
@@ -16,6 +17,8 @@ from agent_platform.core.manifest import Manifest, RepoEntry
 from agent_platform.core.platform import Platform
 
 CLONE_SETTINGS = "config/platform/clone.toml"
+LAUNCHER_SOURCE = Path(__file__).parent / "_internal" / "launcher.c"
+LAUNCHER_IDENTIFIER = "com.synforger.agent-platform"
 
 
 class BuildError(RuntimeError):
@@ -30,6 +33,7 @@ def build(manifest: Manifest, platform: Platform, *, envs: bool = True) -> list[
     if envs:
         lines += sync_envs(manifest, platform, uv)
         lines += prepare_repos(manifest, platform)
+    lines += build_launcher(platform)
     try:
         lines += stage(manifest, platform, uv)
     except render.RenderError as error:
@@ -99,6 +103,29 @@ def prepare_repo(manifest: Manifest, platform: Platform, repo: RepoEntry) -> str
         raise BuildError(f"prepare {repo.name}: {' '.join(repo.prepare)} exited {done.returncode}: "
                          f"{(done.stderr or done.stdout).strip()[-500:]}")
     return f"prepare {repo.path} ({' '.join(repo.prepare)})"
+
+
+def build_launcher(platform: Platform) -> list[str]:
+    """Compile the program launchd starts each service through, unless the one in place came from this source.
+
+    macOS keeps its permissions against the binary's signature, and a newer compiler alone can change that, so a
+    binary made from the same source stays as it is.
+    """
+    target = platform.launcher_path()
+    record = target.with_name(f"{target.name}.source-sha256")
+    source_hash = hashlib.sha256(LAUNCHER_SOURCE.read_bytes()).hexdigest()
+    shown = target.relative_to(platform.root)
+    if target.is_file() and record.is_file() and record.read_text(encoding="utf-8").strip() == source_hash:
+        return [f"present {shown}"]
+    if shutil.which("clang") is None:
+        raise BuildError("launcher: clang not found (xcode-select --install puts it on this machine)")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fresh = target.with_name(f"{target.name}.new")
+    _run(["clang", "-Os", "-Wall", "-Wextra", "-Werror", "-o", str(fresh), str(LAUNCHER_SOURCE)], "launcher")
+    _run(["codesign", "--force", "--sign", "-", "--identifier", LAUNCHER_IDENTIFIER, str(fresh)], "launcher")
+    fresh.replace(target)
+    record.write_text(source_hash + "\n", encoding="utf-8")
+    return [f"built   {shown}"]
 
 
 def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:

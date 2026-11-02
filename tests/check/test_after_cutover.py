@@ -25,15 +25,16 @@ from pathlib import Path
 shown = Path({shown!r}) / sys.argv[-1].rsplit("/", 1)[-1]
 if not shown.exists():
     sys.exit(113)
-print(shown.read_text())
+print(shown.read_text().replace("@launcher@", {launcher!r}))
 """
 
-RUNNING = "\tstate = running\n\truns = 1\n\tpid = 42\n\tlast exit code = (never exited)\n"
+THROUGH_LAUNCHER = "\tprogram = @launcher@\n"
+RUNNING = f"\tstate = running\n{THROUGH_LAUNCHER}\truns = 1\n\tpid = 42\n\tlast exit code = (never exited)\n"
 
 
 def _launchd(state: str, runs: int, last_exit: str) -> str:
     """What `launchctl print` shows of a service, with a nested block that must not be read as the service's state."""
-    return (f"gui/501/x = {{\n\tstate = {state}\n\tendpoints = {{\n\t\tstate = active\n\t}}\n"
+    return (f"gui/501/x = {{\n\tstate = {state}\n{THROUGH_LAUNCHER}\tendpoints = {{\n\t\tstate = active\n\t}}\n"
             f"\truns = {runs}\n\tlast exit code = {last_exit}\n}}\n")
 
 
@@ -51,7 +52,8 @@ def switched(made_up: tuple[Path, Platform]) -> tuple[object, Platform, Path]:
     (shown / "com.example.tool").write_text(RUNNING)
     (shown / "com.example.weekly").write_text(_launchd("not running", 3, "0"))
     fake = platform.home.parent / "launchctl"
-    fake.write_text(FAKE_LAUNCHCTL.format(python=sys.executable, shown=str(shown)))
+    fake.write_text(FAKE_LAUNCHCTL.format(python=sys.executable, shown=str(shown),
+                                          launcher=str(platform.launcher_path())))
     fake.chmod(0o755)
     return load(manifest_dir, platform.root / "config/platform"), platform, fake
 
@@ -129,9 +131,18 @@ def test_a_service_restarted_on_purpose_is_not_named(switched: tuple[object, Pla
     _, platform, _ = switched
     # A kickstart -k leaves a signal and no exit code, as launchd shows a service it killed and started again.
     (platform.home.parent / "shown/com.example.tool").write_text(
-        "gui/501/x = {\n\tstate = running\n\truns = 2\n\tlast terminating signal = Killed: 9\n}\n")
+        f"gui/501/x = {{\n\tstate = running\n{THROUGH_LAUNCHER}\truns = 2\n\tlast terminating signal = Killed: 9\n}}\n")
 
     assert _problems(switched) == []
+
+
+def test_a_service_started_without_the_launcher_is_named(switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    (platform.home.parent / "shown/com.example.tool").write_text(RUNNING.replace("@launcher@", "/envs/tool/bin/tool"))
+
+    assert _problems(switched) == [
+        "service not started through the launcher: com.example.tool "
+        "(macOS asks for permissions in the name of /envs/tool/bin/tool; platform build, then bootout and bootstrap it)"]
 
 
 @pytest.fixture()

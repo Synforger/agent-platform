@@ -8,6 +8,8 @@ from pathlib import Path
 from agent_platform.core.manifest import Manifest, RepoEntry
 
 STAGED = "state/platform/staged"
+# In state, not envs: losing this file makes the machine grant every permission again, so it is not something to rebuild.
+LAUNCHER = "state/platform/launcher/agent-platform"
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,10 @@ class Platform:
     def staged_dir(self) -> Path:
         """Where `build` writes what `cutover` installs."""
         return self.root / STAGED
+
+    def launcher_path(self) -> Path:
+        """The program launchd starts every service through, the name macOS asks for permissions under."""
+        return self.root / LAUNCHER
 
     def in_home(self, relative: str) -> Path:
         """A path given relative to the user's home (a leading `~/` is accepted)."""

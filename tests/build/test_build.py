@@ -44,7 +44,7 @@ def test_staged_entry_points_carry_the_root(made_up: tuple[Path, Platform]) -> N
     service = plistlib.loads((staged / "launchd/com.example.tool.plist").read_bytes())
     assert service["EnvironmentVariables"]["AGENT_PLATFORM_ROOT"] == str(platform.root)
     assert "UV_PROJECT_ENVIRONMENT" not in service["EnvironmentVariables"]
-    assert service["ProgramArguments"] == [str(platform.root / "envs/tool/bin/tool"), "serve"]
+    assert service["ProgramArguments"] == [str(platform.launcher_path()), str(platform.root / "envs/tool/bin/tool"), "serve"]
     assert service["StandardOutPath"] == str(platform.root / "state/tool/logs/serve.out")
 
     weekly = plistlib.loads((staged / "launchd/com.example.weekly.plist").read_bytes())
