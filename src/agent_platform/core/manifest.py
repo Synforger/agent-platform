@@ -55,6 +55,9 @@ class ServiceEntry:
     calendar: dict[str, int] | None = None
     interval: int | None = None
     replaces: str | None = None
+    # False for a service that holds a permission of its own (such as Full Disk Access given to its binary): it is
+    # started directly, since under the launcher macOS would judge it by the launcher's permissions instead.
+    launcher: bool = True
 
 
 @dataclass(frozen=True)

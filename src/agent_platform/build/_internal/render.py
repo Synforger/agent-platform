@@ -9,7 +9,8 @@ service's environment and rebuild it. Without the variable, `uv run` would build
 repository instead, so a tool with an environment that starts from {uv} is refused.
 
 launchd starts every service through the platform's launcher, so macOS asks for permissions in the launcher's name
-and not in that of a Python that changes with each release (see launcher.c).
+and not in that of a Python that changes with each release (see launcher.c). A service that declares
+`launcher = false` keeps a permission of its own and is started directly.
 """
 from pathlib import Path
 
@@ -29,9 +30,10 @@ def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str
     """The launchd plist (as a dict for plistlib) for one service."""
     env = _env_dir(service.tool, f"service {service.label}", service.program, manifest, platform)
     logs = platform.expand(service.logs, uv, env)
+    launcher = [str(platform.launcher_path())] if service.launcher else []
     body = {
         "Label": service.label,
-        "ProgramArguments": [str(platform.launcher_path()), *(platform.expand(part, uv, env) for part in service.program)],
+        "ProgramArguments": [*launcher, *(platform.expand(part, uv, env) for part in service.program)],
         "WorkingDirectory": platform.expand(service.working_directory, uv, env),
         "EnvironmentVariables": {"PATH": SERVICE_PATH, "AGENT_PLATFORM_ROOT": str(platform.root)},
         "StandardOutPath": logs + ".out",

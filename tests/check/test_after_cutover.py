@@ -1,4 +1,5 @@
 """What check names once a made-up machine is switched over: untrusted moved checkouts and services that are down."""
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -185,3 +186,26 @@ def test_entry_points_are_not_named_before_a_switch_over(staged: tuple[object, P
     (platform.root / "state/platform/cutover.json").write_text("[]")
 
     assert check._entry_points(manifest, platform) == []
+
+
+def _without_launcher(manifest: object, label: str) -> object:
+    """The manifest with one service declaring `launcher = false`."""
+    services = tuple(dataclasses.replace(service, launcher=False) if service.label == label else service
+                     for service in manifest.services)
+    return dataclasses.replace(manifest, services=services)
+
+
+def test_a_service_declaring_no_launcher_and_started_directly_is_clean(switched: tuple[object, Platform, Path]) -> None:
+    manifest, platform, fake = switched
+    (platform.home.parent / "shown/com.example.tool").write_text(RUNNING.replace("@launcher@", "/envs/tool/bin/tool"))
+
+    assert check._services(_without_launcher(manifest, "com.example.tool"), platform, str(fake)) == []
+
+
+def test_a_service_declaring_no_launcher_but_started_through_it_is_named(
+        switched: tuple[object, Platform, Path]) -> None:
+    manifest, platform, fake = switched
+
+    assert check._services(_without_launcher(manifest, "com.example.tool"), platform, str(fake)) == [
+        "service started through the launcher although it declares launcher = false: com.example.tool "
+        "(its own permissions do not apply; platform build, then bootout and bootstrap it)"]

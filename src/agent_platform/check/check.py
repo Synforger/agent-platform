@@ -152,10 +152,15 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
             problems.append(f"service not loaded: {service.label}")
             continue
         fields = launchd.print_fields(shown.stdout)
-        if fields.get("program") != str(platform.launcher_path()):
+        through_launcher = fields.get("program") == str(platform.launcher_path())
+        if service.launcher and not through_launcher:
             problems.append(f"service not started through the launcher: {service.label} "
                             f"(macOS asks for permissions in the name of {fields.get('program', 'unknown')}; "
                             f"platform build, then bootout and bootstrap it)")
+        elif not service.launcher and through_launcher:
+            problems.append(f"service started through the launcher although it declares launcher = false: "
+                            f"{service.label} (its own permissions do not apply; platform build, then bootout and "
+                            f"bootstrap it)")
         if not service.keep_alive:
             continue
         log = platform.expand(service.logs) + ".err"
