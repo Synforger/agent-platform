@@ -90,6 +90,15 @@ macOS asks for a permission (screen recording, files, the microphone, ...) in th
 
 So launchd starts every service through one small program, `state/platform/launcher/agent-platform`, which runs the service as its child and stays its parent. Each permission is granted once to `agent-platform`, whichever tool or Python asks. `build` compiles it with `clang` (`xcode-select --install`) and signs it, and leaves it as it is while `launcher.c` does not change: a new binary would need every permission granted again, which is also why it sits in `state/` rather than `envs/`. `check` names a service that a machine still starts without it.
 
+A service that holds a permission of its own, such as Full Disk Access given to its binary alone, declares `launcher = false` and is started directly: under the launcher, macOS would judge it by the launcher's permissions, and giving it that permission there would hand it to every terminal as well. `check` then names that service if a machine starts it through the launcher.
+
+```toml
+[[service]]
+label = "com.example.backup"
+...
+launcher = false
+```
+
 A terminal keeps the name it was started under, so tabs inside a tmux server that was already running change over when that server next starts.
 
 ## Keeping every machine up to date

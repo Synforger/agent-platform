@@ -150,3 +150,20 @@ def test_a_tool_without_an_environment_has_no_env_to_start_from(made_up: tuple[P
 
     with pytest.raises(build.BuildError, match=r"com.example.noenv: plain has no environment for \{env\}"):
         build.build(manifest, platform, envs=False)
+
+
+def test_a_service_with_a_permission_of_its_own_is_started_without_the_launcher(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.backup"\ntool = "plain"\nworking_directory = "{home}"\n'
+        'program = ["{root}/tools/plain/backup", "--once"]\nlogs = "{root}/state/plain/backup"\n'
+        'keep_alive = true\nlauncher = false\n')
+    manifest = load(manifest_dir, platform.root / "config/platform")
+
+    build.build(manifest, platform, envs=False)
+
+    staged = platform.staged_dir() / "launchd"
+    backup = plistlib.loads((staged / "com.example.backup.plist").read_bytes())
+    assert backup["ProgramArguments"] == [str(platform.root / "tools/plain/backup"), "--once"]
+    tool = plistlib.loads((staged / "com.example.tool.plist").read_bytes())
+    assert tool["ProgramArguments"][0] == str(platform.launcher_path())
