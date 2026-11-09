@@ -27,8 +27,10 @@ env = true
 prepare = ["task", "build"]
 auto_update = true
 restart_on = ["backend/", "pyproject.toml", "uv.lock"]
-# A call runs in its own worker process; restarting the backend would cut it off.
-hold_restart = ["pgrep", "-f", "backend.voice_call.worker"]
+# A call runs in its own worker process (`<python> -m backend.voice_call.worker`); restarting the backend would cut it
+# off. The pattern is anchored to that command: unanchored, it also matches any shell whose command line mentions the
+# words, such as a tab waiting for a call to end, and holds the restart with no call running.
+hold_restart = ["pgrep", "-f", "^[^ ]*python[^ ]* -m backend\\.voice_call\\.worker"]
 
 [[repo]]
 name = "guard-dispatcher"

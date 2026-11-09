@@ -122,7 +122,7 @@ name = "claude-pwa-client"
 ...
 auto_update = true
 restart_on = ["backend/", "pyproject.toml", "uv.lock"]
-hold_restart = ["pgrep", "-f", "backend.voice_call.worker"]
+hold_restart = ["pgrep", "-f", "^[^ ]*python[^ ]* -m backend\\.voice_call\\.worker"]
 ```
 
 For each such repository it:
