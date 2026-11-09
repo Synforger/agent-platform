@@ -167,3 +167,22 @@ def test_a_service_with_a_permission_of_its_own_is_started_without_the_launcher(
     assert backup["ProgramArguments"] == [str(platform.root / "tools/plain/backup"), "--once"]
     tool = plistlib.loads((staged / "com.example.tool.plist").read_bytes())
     assert tool["ProgramArguments"][0] == str(platform.launcher_path())
+
+
+def test_a_service_that_declares_a_process_type_gets_it_and_an_unknown_one_is_refused(
+        made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    services = platform.root / "config/platform/services.toml"
+    service = ('[[service]]\nlabel = "com.example.screen"\ntool = "plain"\nworking_directory = "{home}"\n'
+               'program = ["{root}/tools/plain/screen"]\nlogs = "{root}/state/plain/screen"\nkeep_alive = true\n')
+    services.write_text(service + 'process_type = "Interactive"\n')
+
+    build.build(load(manifest_dir, platform.root / "config/platform"), platform, envs=False)
+
+    staged = platform.staged_dir() / "launchd"
+    assert plistlib.loads((staged / "com.example.screen.plist").read_bytes())["ProcessType"] == "Interactive"
+    assert "ProcessType" not in plistlib.loads((staged / "com.example.tool.plist").read_bytes())
+
+    services.write_text(service + 'process_type = "Urgent"\n')
+    with pytest.raises(build.BuildError, match=r"com.example.screen: process_type 'Urgent' is not one of"):
+        build.build(load(manifest_dir, platform.root / "config/platform"), platform, envs=False)

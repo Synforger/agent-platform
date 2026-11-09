@@ -11,6 +11,8 @@ repository instead, so a tool with an environment that starts from {uv} is refus
 launchd starts every service through the platform's launcher, so macOS asks for permissions in the launcher's name
 and not in that of a Python that changes with each release (see launcher.c). A service that declares
 `launcher = false` keeps a permission of its own and is started directly.
+
+A service that declares `process_type` gets launchd's ProcessType; one that does not keeps launchd's default.
 """
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from agent_platform.core.platform import Platform
 
 SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 UV_PLACEHOLDER = "{uv}"
+PROCESS_TYPES = ("Background", "Standard", "Adaptive", "Interactive")
 ENV_PLACEHOLDER = "{env}"
 
 
@@ -28,6 +31,9 @@ class RenderError(ValueError):
 
 def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str) -> dict:
     """The launchd plist (as a dict for plistlib) for one service."""
+    if service.process_type is not None and service.process_type not in PROCESS_TYPES:
+        raise RenderError(f"service {service.label}: process_type {service.process_type!r} is not one of "
+                          f"{', '.join(PROCESS_TYPES)}")
     env = _env_dir(service.tool, f"service {service.label}", service.program, manifest, platform)
     logs = platform.expand(service.logs, uv, env)
     launcher = [str(platform.launcher_path())] if service.launcher else []
@@ -45,6 +51,8 @@ def plist(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str
         body["StartCalendarInterval"] = dict(service.calendar)
     if service.interval is not None:
         body["StartInterval"] = service.interval
+    if service.process_type is not None:
+        body["ProcessType"] = service.process_type
     return body
 
 

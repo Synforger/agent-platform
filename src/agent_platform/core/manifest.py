@@ -58,6 +58,9 @@ class ServiceEntry:
     # False for a service that holds a permission of its own (such as Full Disk Access given to its binary): it is
     # started directly, since under the launcher macOS would judge it by the launcher's permissions instead.
     launcher: bool = True
+    # launchd's ProcessType. Unset keeps launchd's default; "Interactive" keeps a service that the operator is
+    # looking at from being put behind other work when CPU and memory run short.
+    process_type: str | None = None
 
 
 @dataclass(frozen=True)
