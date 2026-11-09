@@ -73,7 +73,7 @@ name = "claude-pwa-client"
 extras = ["voice-call"]
 ```
 
-A machine's own services go in `config/platform/services.toml` in the same form. One that already runs a product tool under its own label and port names the product service it stands in for, and the product one is left out on that machine:
+A machine's own services go in `config/platform/services.toml` in the same form. One that already runs a product tool under its own label and port names the product service it stands in for, and the product one is left out on that machine. Nothing of the product's entry is carried over: the machine's entry declares every field itself, so a field later added to or changed in the product's entry (such as `process_type`) reaches that machine only when its own entry is changed as well:
 
 ```toml
 [[service]]
