@@ -101,6 +101,17 @@ launcher = false
 
 A terminal keeps the name it was started under, so tabs inside a tmux server that was already running change over when that server next starts.
 
+## Priority
+
+launchd gives a service the default share of CPU and memory. A service the operator works through, such as the screen of a client, declares `process_type = "Interactive"` (launchd's `ProcessType`): macOS then treats it like the app in front and does not put it behind other work, such as a heavy build, when CPU and memory run short. `Background`, `Standard` and `Adaptive` are the other values launchd takes; `build` refuses anything else.
+
+```toml
+[[service]]
+label = "com.example.client"
+...
+process_type = "Interactive"
+```
+
 ## Keeping every machine up to date
 
 A change merged on GitHub reaches a machine's running copy only once that machine's checkout pulls it, builds it and restarts what runs it. `platform update` does that for every repository marked `auto_update` in `repos.toml`, and the `com.synforger.platform-update` service runs it every 10 minutes on each machine, so no machine is left on an older version because nobody carried the change there.

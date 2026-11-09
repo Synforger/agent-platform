@@ -16,6 +16,8 @@ program = ["{env}/bin/uvicorn", "backend.main:app", "--host", "127.0.0.1", "--po
            "--timeout-graceful-shutdown", "3"]
 logs = "{root}/state/claude-pwa-client/logs/backend"
 keep_alive = true
+# The operator's screens, terminals and messages go through it, so a heavy build must not put it behind.
+process_type = "Interactive"
 
 [[service]]
 label = "com.synforger.pptx-live-preview"
