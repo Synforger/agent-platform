@@ -22,7 +22,7 @@ def steps_after(repo: RepoEntry, changed: list[str], *, has_services: bool) -> l
         steps.append(SYNC_ENV)
     if repo.prepare:
         steps.append(PREPARE)
-    if has_services and any(_under(path, prefix) for path in changed for prefix in repo.restart_on):
+    if has_services and any(_restarts(repo, path) for path in changed):
         steps.append(RESTART)
     return steps
 
@@ -30,6 +30,12 @@ def steps_after(repo: RepoEntry, changed: list[str], *, has_services: bool) -> l
 def merged(owed: list[str], new: list[str]) -> list[str]:
     """The steps still owed from an earlier run together with the new ones, each once, in the order they run."""
     return [step for step in ORDER if step in owed or step in new]
+
+
+def _restarts(repo: RepoEntry, path: str) -> bool:
+    """Whether a change of `path` restarts the tool: it lies under `restart_on` and not under `restart_ignore`."""
+    return (any(_under(path, prefix) for prefix in repo.restart_on)
+            and not any(_under(path, prefix) for prefix in repo.restart_ignore))
 
 
 def _under(path: str, prefix: str) -> bool:
