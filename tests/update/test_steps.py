@@ -41,3 +41,11 @@ def test_a_folder_matches_with_or_without_its_slash_and_not_by_a_longer_name() -
 def test_owed_and_new_steps_merge_once_each_in_running_order() -> None:
     assert steps.merged([steps.RESTART], [steps.PREPARE, steps.RESTART]) == [steps.PREPARE, steps.RESTART]
     assert steps.merged([steps.PREPARE], []) == [steps.PREPARE]
+
+
+def test_a_change_only_under_restart_ignore_is_built_but_restarts_nothing() -> None:
+    client = RepoEntry(name="client", url="", path="tools/client", branch="develop", env=True,
+                       prepare=("task", "build"), restart_on=("backend/",), restart_ignore=("backend/tests/",))
+    assert steps.steps_after(client, ["backend/tests/test_main.py"], has_services=True) == [steps.PREPARE]
+    assert steps.steps_after(client, ["backend/tests/test_main.py", "backend/main.py"],
+                             has_services=True) == [steps.PREPARE, steps.RESTART]

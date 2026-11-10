@@ -122,6 +122,7 @@ name = "claude-pwa-client"
 ...
 auto_update = true
 restart_on = ["backend/", "pyproject.toml", "uv.lock"]
+restart_ignore = ["backend/tests/"]
 hold_restart = ["pgrep", "-f", "^[^ ]*python[^ ]* -m backend\\.voice_call\\.worker"]
 ```
 
@@ -131,7 +132,7 @@ For each such repository it:
 2. fetches the branch and fast-forwards to it
 3. syncs the tool's environment when `pyproject.toml` or `uv.lock` changed (the same sync as `build`, with the machine's `extras`)
 4. runs `prepare` when anything changed
-5. restarts the tool's resident services (`keep_alive`, chosen by `tool`, so a machine's own label that `replaces` the product's is the one restarted) when a path under `restart_on` changed, and waits until each runs and is still the same process a few seconds later
+5. restarts the tool's resident services (`keep_alive`, chosen by `tool`, so a machine's own label that `replaces` the product's is the one restarted) when a path under `restart_on` changed and not only paths under `restart_ignore` (such as the service's tests, which the running service never loads), and waits until each runs and is still the same process a few seconds later
 
 A restart waits while `hold_restart` exits 0, such as during a call. What is left (a held restart, a failed step) is kept in `state/platform/update.json` and done on the next run even when no new commit arrives. A fetch that fails is tried again on the next run, and counts as a failure only after three runs in a row, since another job fetching the same checkout can make one fetch fail on a ref lock. The command prints a line only for what it did, and exits 1 when a repository failed.
 
