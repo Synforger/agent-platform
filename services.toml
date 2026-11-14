@@ -31,10 +31,12 @@ keep_alive = true
 label = "com.guard-dispatcher.weekly-audit"
 tool = "guard"
 working_directory = "{home}"
-program = ["/bin/bash", "{root}/tools/guard-dispatcher/scripts/weekly-audit.sh"]
+program = ["/bin/bash", "{root}/tools/guard-dispatcher/scripts/weekly-audit.sh", "--if-due"]
 logs = "{root}/state/guard/audit/launchd-weekly-audit"
 keep_alive = false
-calendar = { Weekday = 0, Hour = 0, Minute = 0 }
+# Asked every hour and at login; --if-due runs the audit only when no finished run has started since the last
+# Sunday 00:00. launchd never makes up a calendar time the machine slept, was off or had nobody logged in through.
+interval = 3600
 
 # Keeps each auto-updated checkout (repos.toml) at its branch's head on this machine, every 10 minutes.
 [[service]]
