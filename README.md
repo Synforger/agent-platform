@@ -146,18 +146,20 @@ A fetch that fails is tried again on the next run, and counts as a failure only 
 
 A repository can ask for more before a new head is taken. Each is declared in `repos.toml` and none is needed by a repository that does not name it:
 
-- `require_ci = true`: every GitHub Actions run on the new head has finished green. A head whose runs are red, still running, or not known (none yet, or `gh` cannot answer) is not taken; the next run asks again, and only while the head differs from the checkout.
+- `require_ci = true`: every GitHub Actions run on the new head has finished green. A head with no run of its own (a repository whose Actions run on pull requests only) is judged by the runs on the head of the pull request that merged it. A head whose runs are red, still running, or not known (none yet, or `gh` cannot answer) is not taken; the next run asks again, and only while the head differs from the checkout.
 - `verify = [[...], ...]`: commands run one after another in a fresh checkout of the new head (a detached worktree under `cache/platform/verify/`, removed afterwards). All must exit 0. A head that fails is not checked again until a newer one arrives.
 - `activate = [...]`: a command run in the checkout after the move. If it fails right after the move, the checkout goes back to the commit it was at, the failed commit is not tried again until a newer one arrives, and `activate` runs once more on the old one. For a tool without an environment or services.
 - `freeze = "reason"`: this machine leaves the repository where it is. Set it in the machine's `config/platform/repos.toml`, where an entry named like a product repository adds to it. A freeze without a reason is refused.
 
 The guard is updated this way: its head is taken when the whole suite is green on GitHub, this machine runs the install tests and the doctor in a fresh checkout, and `bootstrap-machine.sh` then points the machine's entry points at the clone and ends with the doctor. Nothing of the agents' own settings is distributed by it.
 
+Nothing here may hang the update, which holds one lock for every repository: a fetch has 120 s, `gh` 60 s, each `verify` command 600 s, `activate` 300 s and a hold command 30 s. A fetch past its time is a failed fetch of the connection kind, a check or an activation past its time has failed, and a hold command past its time says busy.
+
 What was held back, and why, is in `update.json` under `held_back`. `platform check` prints a head that is red or does not work on this machine as a problem, and a head still waiting for its Actions or a frozen repository as a line to read.
 
 ### Resident services' plists
 
-At the end of each run `update` makes every service's plist again from the manifest files as they are then (a repository pulled in this run may be the manifest itself) and compares it with the one installed in `~/Library/LaunchAgents/`, as parsed contents rather than bytes. A service whose plist is the same is not touched, so running it again changes nothing. A service without an installed plist is the cutover's. For one that differs:
+At the end of each run `update` makes every service's plist again from the manifest files as they are then (a repository pulled in this run may be the manifest itself) and compares it with the one installed in `~/Library/LaunchAgents/`, as parsed contents rather than bytes. A service whose plist is the same is not touched, so running it again changes nothing. A service without an installed plist is the cutover's: `platform check` names one declared after the switch-over that nothing has installed, and `platform cutover` run again installs and starts it. For one that differs:
 
 1. If its program, the first word of `ProgramArguments` (the launcher, or the program of a service with `launcher = false`), is not the one installed, it is left: macOS asks for permissions in that name, and the answer needs someone in front of the Mac. The same goes for the job that runs `update` itself, which would end its own run when taken out. `platform check` names each, with the days it has waited, and `platform reload <label>` does it by hand.
 2. If the service's `hold_restart` (or its repository's) says busy, it is left until a later run.

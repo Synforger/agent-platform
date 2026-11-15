@@ -6,7 +6,7 @@ import pytest
 
 from agent_platform.core.manifest import load
 from agent_platform.update import update
-from agent_platform.update._internal import ci_state
+from agent_platform.update._internal import ci_state, gate
 from conftest import git
 from tool_checkout import Made, made  # noqa: F401  (the fixture)
 
@@ -42,6 +42,37 @@ def test_a_head_whose_actions_are_not_done_or_not_known_is_not_taken(made: Made,
     before = made.head(made.checkout)
     made.run()
     assert made.head(made.checkout) == before and made.held_back()["why"] == why
+
+
+def test_a_merge_commit_without_runs_of_its_own_is_judged_by_the_pull_request_that_made_it(made: Made) -> None:
+    # The guard's Actions run on pull requests only: the commit a merge makes on develop has no run.
+    made.declare(require_ci=True, url=GITHUB)
+    made.push({"backend/app.py": "a = 2\n"})
+    merged = made.head(made.upstream)
+    made.ci_of_pull(176, merged, "a8f9815", RED)
+    lines, _ = made.run()
+    assert made.held_back()["why"] == "ci-red" and "on PR #176" in lines[0]
+    made.ci_of_pull(176, merged, "a8f9815", GREEN)
+    lines, failures = made.run()
+    assert failures == 0 and lines[0].startswith("pulled") and made.head(made.checkout) == merged
+
+
+def test_a_commit_with_no_runs_and_no_pull_request_is_not_known(made: Made) -> None:
+    made.declare(require_ci=True, url=GITHUB)
+    made.push({"backend/app.py": "a = 2\n"})
+    made.ci()
+    made.run()
+    assert made.held_back()["why"] == "ci-unknown"
+
+
+def test_a_check_that_hangs_is_stopped_and_counts_as_failed(made: Made, monkeypatch) -> None:
+    monkeypatch.setattr(gate, "VERIFY_TIMEOUT_S", 1)
+    made.declare(verify=(("sleep", "5"),))
+    made.push({"backend/app.py": "a = 2\n"})
+    before = made.head(made.checkout)
+    made.run()
+    assert made.head(made.checkout) == before and made.held_back()["why"] == "verify-failed"
+    assert "still running after 1 s" in made.held_back()["detail"]
 
 
 def test_no_question_is_asked_of_github_while_there_is_nothing_new(made: Made) -> None:

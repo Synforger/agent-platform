@@ -24,10 +24,15 @@ exit 0
 """
 
 
-# A gh that answers the check-runs of any commit from the `ci.json` file (an error when it is not there) and logs its calls.
-GH = """#!/bin/sh
+# A gh that logs its calls and answers: the pull requests of a commit from `pulls.json` (none when it is not there), the
+# check-runs of a commit from `ci-<commit>.json` when there is one, else from `ci.json` (an error when it is not there).
+GH = r"""#!/bin/sh
 echo "$@" >> "{log}"
-cat "{answer}" || exit 4
+case "$2" in
+  */pulls) cat "{answers}/pulls.json" 2>/dev/null || echo "[]" ;;
+  *) commit=$(echo "$2" | sed 's#.*/commits/\([^/]*\)/.*#\1#')
+     cat "{answers}/ci-$commit.json" 2>/dev/null || cat "{answer}" || exit 4 ;;
+esac
 """
 
 
@@ -50,7 +55,7 @@ class Made:
         self.ci_answer = tmp_path / "ci.json"
         self.ci_log = tmp_path / "gh.log"
         self.gh = tmp_path / "gh"
-        self.gh.write_text(GH.format(log=self.ci_log, answer=self.ci_answer))
+        self.gh.write_text(GH.format(log=self.ci_log, answer=self.ci_answer, answers=tmp_path))
         self.gh.chmod(0o755)
         self.upstream = tmp_path / "upstream"
         git("clone", "-q", "-b", "develop", self.url, str(self.upstream))
@@ -81,6 +86,15 @@ class Made:
     def ci(self, *runs: tuple[str, str, str | None]) -> None:
         """Make GitHub answer with these check runs: (name, status, conclusion)."""
         self.ci_answer.write_text(json.dumps({"check_runs": [
+            {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
+
+    def ci_of_pull(self, number: int, merged_as: str, head: str, *runs: tuple[str, str, str | None]) -> None:
+        """Make GitHub say the commit `merged_as` has no run of its own and was made by pull request `number`, whose
+        head `head` has these check runs."""
+        self.ci_answer.write_text(json.dumps({"check_runs": []}))
+        (self.ci_answer.parent / "pulls.json").write_text(json.dumps(
+            [{"number": number, "merge_commit_sha": merged_as, "head": {"sha": head}}]))
+        (self.ci_answer.parent / f"ci-{head}.json").write_text(json.dumps({"check_runs": [
             {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
 
     def held_back(self) -> dict | None:

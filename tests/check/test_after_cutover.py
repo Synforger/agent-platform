@@ -209,3 +209,20 @@ def test_a_service_declaring_no_launcher_but_started_through_it_is_named(
     assert check._services(_without_launcher(manifest, "com.example.tool"), platform, str(fake)) == [
         "service started through the launcher although it declares launcher = false: com.example.tool "
         "(its own permissions do not apply; platform build, then bootout and bootstrap it)"]
+
+
+def test_a_service_declared_after_the_cutover_and_never_installed_is_named(
+        switched: tuple[object, Platform, Path]) -> None:
+    # update reloads only installed plists, so a service added to services.toml after the switch-over is nobody's.
+    manifest, platform, fake = switched
+    added = dataclasses.replace(manifest.services[0], label="com.example.added")
+    manifest = dataclasses.replace(manifest, services=manifest.services + (added,))
+
+    assert check._services(manifest, platform, str(fake)) == [
+        "service declared but never installed: com.example.added "
+        "(platform build, then platform cutover installs and starts it)"]
+
+    installed = platform.in_home("Library/LaunchAgents/com.example.added.plist")
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.write_text("")
+    assert check._services(manifest, platform, str(fake)) == []

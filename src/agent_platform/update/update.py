@@ -35,6 +35,9 @@ LOOK_INTERVAL_S = 0.5
 # bootout returns before a service with open terminals has left launchd; waiting for it to leave is the same wait as in
 # the cutover.
 STOP_WAIT_S = 30.0
+# A fetch that hangs (a half-open connection) would keep the lock and stop every later run; past this it is a failed
+# fetch of the connection kind.
+FETCH_TIMEOUT_S = 120
 # Why a repository was held back (the record's `held_back.why`).
 HELD_FROZEN = "frozen"
 HELD_CI_RED = "ci-red"
@@ -240,7 +243,7 @@ def _held(why: str, commit: str | None, detail: str, before: dict | None, now: s
 def _activate(platform: Platform, repo: RepoEntry, checkout: Path, came_from: str | None, owed: list[str],
               owed_before: list[str], entry: dict, held_before: dict | None, now: str) -> list[str]:
     """Run the repository's `activate`; when it fails right after a move, put the checkout back where it was."""
-    failure = gate.run(repo.activate, checkout, platform)
+    failure = gate.run(repo.activate, checkout, platform, timeout_s=gate.ACTIVATE_TIMEOUT_S)
     if failure is None:
         return [f"activate {repo.path} ({' '.join(repo.activate)})"]
     commit = _git(checkout, "rev-parse", "HEAD")
@@ -248,7 +251,7 @@ def _activate(platform: Platform, repo: RepoEntry, checkout: Path, came_from: st
     if came_from is None:
         raise UpdateError(f"activate failed on {commit[:7]}: {failure}")
     _git(checkout, "checkout", "-q", "-B", repo.branch, came_from)
-    again = gate.run(repo.activate, checkout, platform)
+    again = gate.run(repo.activate, checkout, platform, timeout_s=gate.ACTIVATE_TIMEOUT_S)
     owed[:] = owed_before
     raise UpdateError(f"activate failed on {commit[:7]}, back at {came_from[:7]}"
                       f"{'' if again is None else ' (activating that failed too)'}: {failure}")
@@ -302,7 +305,11 @@ def _waits() -> launchd.Waits:
 
 def _fetch(checkout: Path, branch: str) -> None:
     """Fetch the branch; a failure becomes a FetchError that says whether the connection or the login failed."""
-    done = subprocess.run(["git", "fetch", "-q", "origin", branch], cwd=checkout, capture_output=True, text=True)
+    try:
+        done = subprocess.run(["git", "fetch", "-q", "origin", branch], cwd=checkout, capture_output=True, text=True,
+                              timeout=FETCH_TIMEOUT_S)
+    except subprocess.TimeoutExpired as error:
+        raise FetchError(fetch_errors.CONNECTION, f"git fetch: no answer in {FETCH_TIMEOUT_S} s") from error
     if done.returncode != 0:
         raise FetchError(fetch_errors.classify(done.stderr),
                          f"git fetch: exited {done.returncode}: {done.stderr.strip()[-300:]}")

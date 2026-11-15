@@ -153,11 +153,16 @@ def _trust(platform: Platform) -> list[str]:
 
 
 def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[str]:
-    """Services the cutover started that are not loaded, not running, or keep exiting and starting again."""
+    """Services the cutover started that are not loaded, not running, or keep exiting and starting again, and services
+    declared after the cutover that nothing has installed (update reloads only what is installed)."""
     done = cutover.done_steps(platform)
+    switched = any(step.startswith("start:") for step in done)
     problems = []
     for service in manifest.services:
         if f"start:{service.label}" not in done:
+            if switched and not platform.in_home(f"Library/LaunchAgents/{service.label}.plist").is_file():
+                problems.append(f"service declared but never installed: {service.label} "
+                                f"(platform build, then platform cutover installs and starts it)")
             continue
         shown = subprocess.run([launchctl, "print", f"{launchd.domain()}/{service.label}"],
                                capture_output=True, text=True)
