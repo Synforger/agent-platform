@@ -13,7 +13,14 @@
 #        head of its branch: it pulls, syncs the environment when pyproject.toml or uv.lock changed, and runs prepare
 # restart_on the paths (files, or folders ending in /) whose change restarts the tool's resident services
 # restart_ignore the paths inside restart_on whose change alone restarts nothing (such as the tests of the service)
-# hold_restart a command that exits 0 while the tool is busy; a restart then waits for a later run
+# hold_restart a command that exits 0 while the tool is busy; a restart (or the reload of a service's plist) then waits
+#        for a later run. A service in services.toml can declare its own `hold_restart`, which then wins
+# require_ci true when a new head is taken only after every GitHub Actions run on it has finished green
+# verify  commands (each a list) run in a fresh checkout of the new head before it is taken; all must exit 0
+# activate a command run in the checkout after it moved (such as re-arming the tool's entry points); if it fails the
+#        checkout goes back to where it was, and the head that failed is not tried again until a newer one arrives
+# freeze  a reason: this machine leaves the repository where it is (written in config/platform/repos.toml on that
+#        machine; an empty reason is refused). `platform check` names what stands still and why
 #
 # A person's own repositories (agents' bodies, tools kept only on their machine) go in
 # <root>/config/platform/repos.toml in the same form; `platform` reads both.
@@ -41,6 +48,15 @@ url = "git@github.com:Synforger/guard-dispatcher.git"
 path = "tools/guard-dispatcher"
 branch = "develop"
 template = "personal-template"
+auto_update = true
+# Every message and push goes through the guard, so a broken version must not reach a machine: only a head whose
+# Actions (the whole suite) are green is taken, and this machine then checks it in a fresh checkout (the install tests,
+# and the doctor, which reads this machine's setup) before the clone moves. The clone itself is what runs, so
+# `bootstrap-machine.sh` afterwards points the machine's entry points at it and ends with the doctor; if that fails
+# the clone goes back.
+require_ci = true
+verify = [["bats", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"]]
+activate = ["bash", "scripts/bootstrap-machine.sh"]
 
 [[repo]]
 name = "pptx-agent-maker"

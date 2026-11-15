@@ -4,32 +4,44 @@ Called by `platform update`, which the platform's resident service runs every fe
 change merged anywhere reaches each machine's running copy without anyone carrying it there. A checkout on
 another branch, with local changes, or diverged from its branch is left alone and reported. What could not be
 finished (a failed step, or a restart held while the tool says it is busy) is kept in state/platform/update.json
-and done on the next run, even when no new commit has arrived.
+and done on the next run, even when no new commit has arrived. At the end of each run the plists of the resident
+services are made again from the declaration, and the services whose installed plist differs are reloaded
+(service_reload.py). A repository can also ask for more before a new head is taken: GitHub's Actions green on it
+(`require_ci`), commands that pass in a fresh checkout of it (`verify`), and an `activate` command after the move that
+puts the checkout back if it fails; a machine can stand a repository still with `freeze`. What was held back, and why,
+is in the record.
 """
 import fcntl
-import json
 import shutil
 import subprocess
-import time
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from agent_platform._common import launchd
 from agent_platform.build.build import BuildError, prepare_repo, sync_env
-from agent_platform.core.manifest import Manifest, RepoEntry
+from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
-from agent_platform.update._internal import steps
+from agent_platform.update import record as update_record, service_reload
+from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, steps
+from agent_platform.update.record import FETCH_FAILURES_ALLOWED
 
-RECORD_FILE = "state/platform/update.json"
 LOCK_FILE = "state/platform/update.lock"
 # A restarted service must be seen running within this time, and still running as the same process SETTLE_S
 # later: a backend that fails on its first request or a missing file exits within seconds of starting.
 START_WAIT_S = 30.0
 SETTLE_S = 5.0
 LOOK_INTERVAL_S = 0.5
-# Another job fetching the same checkout at the same moment (such as a build of the iPhone app from a worktree)
-# can make one fetch fail on a ref lock. Count a fetch as failed only when it fails this many runs in a row.
-FETCH_FAILURES_ALLOWED = 3
+# bootout returns before a service with open terminals has left launchd; waiting for it to leave is the same wait as in
+# the cutover.
+STOP_WAIT_S = 30.0
+# Why a repository was held back (the record's `held_back.why`).
+HELD_FROZEN = "frozen"
+HELD_CI_RED = "ci-red"
+HELD_CI_PENDING = "ci-pending"
+HELD_CI_UNKNOWN = "ci-unknown"
+HELD_VERIFY = "verify-failed"
+HELD_ACTIVATE = "activate-failed"
 
 
 class UpdateError(RuntimeError):
@@ -37,13 +49,20 @@ class UpdateError(RuntimeError):
 
 
 class FetchError(UpdateError):
-    """Fetching a repository's branch failed; the next run tries again."""
+    """Fetching a repository's branch failed; the next run tries again. `kind` says whether the connection or the login failed."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
-def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> tuple[list[str], int]:
-    """Update every repository marked `auto_update`; return the lines of what was done and how many failed.
+def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl", gh: str = "gh",
+           reload_manifest: Callable[[], Manifest] | None = None) -> tuple[list[str], int]:
+    """Update every repository marked `auto_update`, then reload the services whose plist changed; return the lines and the failures.
 
-    A repository with nothing to do adds no line. Only one update runs at a time on a platform.
+    A repository with nothing to do adds no line. Only one update runs at a time on a platform. `reload_manifest` reads
+    the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
+    given is used.
     """
     lock_path = platform.root / LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -52,69 +71,198 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return ["skip    another update is running"], 0
-        record = _load_record(platform)
+        record = update_record.load(platform)
         uv = shutil.which("uv") or "uv"
-        lines: list[str] = []
-        failures = 0
-        for repo in manifest.repos:
-            if not repo.auto_update:
-                continue
-            earlier = record.get(repo.name, {})
-            owed = list(earlier.get("owed", []))
-            entry = {"owed": owed, "error": None, "fetch_failures": 0}
-            try:
-                lines += _update_repo(manifest, platform, repo, owed, launchctl=launchctl, uv=uv)
-            except FetchError as error:
-                entry["fetch_failures"] = earlier.get("fetch_failures", 0) + 1
-                entry["error"] = str(error)
-                if entry["fetch_failures"] < FETCH_FAILURES_ALLOWED:
-                    lines.append(f"skip    {repo.path}: {error} (tried again next run)")
-                else:
-                    failures += 1
-                    lines.append(f"failed  {repo.path}: {error} ({entry['fetch_failures']} runs in a row)")
-            except UpdateError as error:
+        try:
+            lines, failures = _update_repos(manifest, platform, record["repos"], launchctl=launchctl, uv=uv, gh=gh)
+            more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
+                                            launchctl=launchctl, uv=uv)
+        finally:
+            update_record.save(platform, record)
+        return lines + more, failures + failed
+
+
+def reload_services(labels: list[str], manifest: Manifest, platform: Platform, *,
+                    launchctl: str = "launchctl") -> tuple[list[str], int]:
+    """Reload the named services now (`platform reload`), whatever `update` would have left to a person."""
+    lock_path = platform.root / LOCK_FILE
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return ["failed  another update is running; run it again in a minute"], 1
+        record = update_record.load(platform)
+        try:
+            return service_reload.reload_labels(labels, manifest, platform, record["services"], launchctl=launchctl,
+                                                uv=shutil.which("uv") or "uv", waits=_waits())
+        finally:
+            update_record.save(platform, record)
+
+
+def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict], *, launchctl: str, uv: str,
+                  gh: str) -> tuple[list[str], int]:
+    """Update each auto-updated repository in turn; `repos` is the record's `repos` part and is updated in place."""
+    lines: list[str] = []
+    failures = 0
+    for repo in manifest.repos:
+        if not repo.auto_update:
+            continue
+        earlier = repos.get(repo.name, {})
+        owed = list(earlier.get("owed", []))
+        entry = {"owed": owed, "error": None, "fetch_failures": 0}
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        try:
+            lines += _update_repo(manifest, platform, repo, owed, entry, earlier.get("held_back"), now,
+                                  launchctl=launchctl, uv=uv, gh=gh)
+        except FetchError as error:
+            _count_fetch_failure(entry, earlier, error, now)
+            if entry["fetch_failures"] < FETCH_FAILURES_ALLOWED:
+                lines.append(f"skip    {repo.path}: fetch failed ({error.kind}): {error} (tried again next run)")
+            else:
                 failures += 1
-                entry["error"] = str(error)
-                lines.append(f"failed  {repo.path}: {error} (left for the next run: {', '.join(owed) or 'nothing'})")
-            entry["checked_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
-            record[repo.name] = entry
-        _save_record(platform, record)
-        return lines, failures
+                lines.append(f"failed  {repo.path}: fetch failed ({error.kind}): {error} "
+                             f"({entry['fetch_failures']} runs in a row)")
+        except UpdateError as error:
+            failures += 1
+            entry["error"] = str(error)
+            lines.append(f"failed  {repo.path}: {error} (left for the next run: {', '.join(owed) or 'nothing'})")
+        entry["checked_at"] = now
+        repos[repo.name] = entry
+    return lines, failures
 
 
-def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: list[str], *, launchctl: str,
-                 uv: str) -> list[str]:
-    """Move one checkout forward and run the steps it owes; `owed` is left holding what is still to do."""
+def _count_fetch_failure(entry: dict, earlier: dict, error: FetchError, now: str) -> None:
+    """Write a failed fetch into the repository's record: runs in a row (of any kind), how many of each kind, since when."""
+    entry["fetch_failures"] = earlier.get("fetch_failures", 0) + 1
+    kinds = dict(earlier.get("fetch_kinds", {})) if earlier.get("fetch_failures", 0) else {}
+    kinds[error.kind] = kinds.get(error.kind, 0) + 1
+    entry["fetch_kinds"] = kinds
+    entry["fetch_kind"] = error.kind
+    entry["fetch_failing_since"] = earlier.get("fetch_failing_since", now) if earlier.get("fetch_failures", 0) else now
+    entry["error"] = str(error)
+
+
+def _reload_services(manifest: Manifest, platform: Platform, services: dict[str, dict],
+                     reload_manifest: Callable[[], Manifest] | None, *, launchctl: str,
+                     uv: str) -> tuple[list[str], int]:
+    """Reload the services whose installed plist differs from the declaration as the manifest files say it now."""
+    try:
+        current = reload_manifest() if reload_manifest else manifest
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [f"failed  services: the manifest files cannot be read: {error}"], 1
+    return service_reload.reload_services(current, platform, services, launchctl=launchctl, uv=uv, waits=_waits())
+
+
+def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: list[str], entry: dict,
+                 held_before: dict | None, now: str, *, launchctl: str, uv: str, gh: str) -> list[str]:
+    """Move one checkout forward and run the steps it owes; `owed` is left holding what is still to do.
+
+    `entry` is the repository's record for this run: what is held back is written into it, from `held_before`.
+    """
     checkout = platform.repo_dir(repo)
     if not (checkout / ".git").exists():
         return [f"skip    {repo.path}: not cloned"]
+    if repo.freeze:
+        entry["held_back"], fresh = _held(HELD_FROZEN, None, repo.freeze, held_before, now)
+        return [f"frozen  {repo.path}: {repo.freeze}"] if fresh else []
     branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != repo.branch:
         return [f"skip    {repo.path}: on {branch}, not {repo.branch}"]
     if _git(checkout, "status", "--porcelain", "--untracked-files=no"):
         return [f"skip    {repo.path}: local changes"]
-    try:
-        _git(checkout, "fetch", "-q", "origin", repo.branch)
-    except UpdateError as error:
-        raise FetchError(str(error)) from error
+    _fetch(checkout, repo.branch)
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
-    labels = [service.label for service in manifest.services if service.tool == repo.name and service.keep_alive]
+    services = [service for service in manifest.services if service.tool == repo.name and service.keep_alive]
+    labels = [service.label for service in services]
+    owed_before = list(owed)
     lines = []
     if head != target:
         if subprocess.run(["git", "merge-base", "--is-ancestor", head, target], cwd=checkout).returncode != 0:
             return [f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"]
+        blocked = _may_not_take(platform, repo, checkout, target, entry, held_before, now, gh=gh)
+        if blocked is not None:
+            return blocked
         _git(checkout, "merge", "-q", "--ff-only", target)
         changed = _git(checkout, "diff", "--name-only", head, target).splitlines()
         owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
         lines.append(f"pulled  {repo.path} {head[:7]}..{target[:7]} ({len(changed)} files)")
+    elif held_before and held_before["why"] == HELD_ACTIVATE and held_before.get("commit") == head and repo.activate:
+        # Someone brought the checkout to the commit whose activation failed: say whether it works now.
+        owed[:] = steps.merged(owed, [steps.ACTIVATE])
+    came_from = head if head != target else None
     for step in list(owed):
-        if step == steps.RESTART and repo.hold_restart and _busy(repo, checkout):
-            lines.append(f"held    {repo.path}: restart waits while `{' '.join(repo.hold_restart)}` says busy")
+        hold = _holding(step, services, manifest, checkout)
+        if hold:
+            lines.append(f"held    {repo.path}: restart waits while `{' '.join(hold)}` says busy")
             break
-        lines += _run_step(manifest, platform, repo, step, labels, launchctl=launchctl, uv=uv)
+        if step == steps.ACTIVATE:
+            lines += _activate(platform, repo, checkout, came_from, owed, owed_before, entry, held_before, now)
+        else:
+            lines += _run_step(manifest, platform, repo, step, labels, launchctl=launchctl, uv=uv)
         owed.remove(step)
     return lines
+
+
+def _may_not_take(platform: Platform, repo: RepoEntry, checkout: Path, target: str, entry: dict,
+                  held_before: dict | None, now: str, *, gh: str) -> list[str] | None:
+    """The lines to print when the new head may not be taken (the reason is written into `entry`); None when it may."""
+    if held_before and held_before.get("commit") == target and held_before["why"] in (HELD_VERIFY, HELD_ACTIVATE):
+        # It was refused on this very commit: not run again until the head moves.
+        entry["held_back"] = held_before
+        return []
+    if repo.require_ci:
+        state, reason = gate.ci_of(repo.url, target, gh=gh)
+        if state != ci_state.GREEN:
+            why = {ci_state.RED: HELD_CI_RED, ci_state.PENDING: HELD_CI_PENDING}.get(state, HELD_CI_UNKNOWN)
+            return _hold_back(repo, target, why, reason, entry, held_before, now)
+    if repo.verify:
+        failure = gate.verify(checkout, repo.name, target, repo.verify, platform)
+        if failure:
+            return _hold_back(repo, target, HELD_VERIFY, f"verify failed: {failure}", entry, held_before, now)
+    return None
+
+
+def _hold_back(repo: RepoEntry, target: str, why: str, detail: str, entry: dict, held_before: dict | None,
+               now: str) -> list[str]:
+    """Record that the head `target` is not taken, and return the line for it (empty when this was already said)."""
+    entry["held_back"], fresh = _held(why, target, detail, held_before, now)
+    return [f"held    {repo.path}: {target[:7]} not taken: {detail}"] if fresh else []
+
+
+def _held(why: str, commit: str | None, detail: str, before: dict | None, now: str) -> tuple[dict, bool]:
+    """The record of a repository held back, and whether it is news: the same reason on the same commit keeps its date."""
+    same = bool(before) and before["why"] == why and before.get("commit") == commit
+    return {"why": why, "commit": commit, "detail": detail, "since": before["since"] if same else now}, not same
+
+
+def _activate(platform: Platform, repo: RepoEntry, checkout: Path, came_from: str | None, owed: list[str],
+              owed_before: list[str], entry: dict, held_before: dict | None, now: str) -> list[str]:
+    """Run the repository's `activate`; when it fails right after a move, put the checkout back where it was."""
+    failure = gate.run(repo.activate, checkout, platform)
+    if failure is None:
+        return [f"activate {repo.path} ({' '.join(repo.activate)})"]
+    commit = _git(checkout, "rev-parse", "HEAD")
+    entry["held_back"], _ = _held(HELD_ACTIVATE, commit, failure, held_before, now)
+    if came_from is None:
+        raise UpdateError(f"activate failed on {commit[:7]}: {failure}")
+    _git(checkout, "checkout", "-q", "-B", repo.branch, came_from)
+    again = gate.run(repo.activate, checkout, platform)
+    owed[:] = owed_before
+    raise UpdateError(f"activate failed on {commit[:7]}, back at {came_from[:7]}"
+                      f"{'' if again is None else ' (activating that failed too)'}: {failure}")
+
+
+def _holding(step: str, services: list[ServiceEntry], manifest: Manifest, checkout: Path) -> tuple[str, ...]:
+    """The command that says a service the restart would take down is busy, or an empty tuple when none does."""
+    if step != steps.RESTART:
+        return ()
+    for service in services:
+        hold = steps.hold_for(service, manifest)
+        if hold and busy.is_busy(hold, checkout):
+            return hold
+    return ()
 
 
 def _run_step(manifest: Manifest, platform: Platform, repo: RepoEntry, step: str, labels: list[str], *,
@@ -127,38 +275,37 @@ def _run_step(manifest: Manifest, platform: Platform, repo: RepoEntry, step: str
             return [prepare_repo(manifest, platform, repo)]
     except BuildError as error:
         raise UpdateError(str(error)) from error
+    except OSError as error:
+        raise UpdateError(f"{step} {repo.name}: {error}") from error
+    if step != steps.RESTART:
+        raise UpdateError(f"{repo.name}: unknown step {step}")
     for label in labels:
         _restart(launchctl, label)
     return [f"restart {label}" for label in labels]
 
 
-def _busy(repo: RepoEntry, checkout: Path) -> bool:
-    """Whether the repository's `hold_restart` command says the tool is busy (it exits 0)."""
-    return subprocess.run(list(repo.hold_restart), cwd=checkout, capture_output=True).returncode == 0
-
-
 def _restart(launchctl: str, label: str) -> None:
     """Restart a loaded service in place and return once it runs, and still runs as the same process a moment later."""
-    target = f"{launchd.domain()}/{label}"
-    done = subprocess.run([launchctl, "kickstart", "-k", target], capture_output=True, text=True)
+    done = subprocess.run([launchctl, "kickstart", "-k", f"{launchd.domain()}/{label}"], capture_output=True, text=True)
     if done.returncode != 0:
         raise UpdateError(f"restart {label}: kickstart exited {done.returncode}: {done.stderr.strip()[-300:]}")
-    deadline = time.monotonic() + START_WAIT_S
-    while (pid := _running_pid(launchctl, target)) is None:
-        if time.monotonic() > deadline:
-            raise UpdateError(f"restart {label}: not running {START_WAIT_S:g} s after kickstart")
-        time.sleep(LOOK_INTERVAL_S)
-    time.sleep(SETTLE_S)
-    if _running_pid(launchctl, target) != pid:
-        raise UpdateError(f"restart {label}: process {pid} did not stay up for {SETTLE_S:g} s")
+    try:
+        launchd.wait_until_running(launchctl, label, _waits())
+    except launchd.LaunchdError as error:
+        raise UpdateError(f"restart {label}: {error}") from error
 
 
-def _running_pid(launchctl: str, target: str) -> int | None:
-    """The process id of a running service, from `launchctl print`; None when it is not running."""
-    done = subprocess.run([launchctl, "print", target], capture_output=True, text=True)
-    fields = launchd.print_fields(done.stdout) if done.returncode == 0 else {}
-    pid = fields.get("pid", "")
-    return int(pid) if fields.get("state") == "running" and pid.isdigit() else None
+def _waits() -> launchd.Waits:
+    """The waits for launchd, read from this module's values when called."""
+    return launchd.Waits(stop_s=STOP_WAIT_S, start_s=START_WAIT_S, settle_s=SETTLE_S, look_s=LOOK_INTERVAL_S)
+
+
+def _fetch(checkout: Path, branch: str) -> None:
+    """Fetch the branch; a failure becomes a FetchError that says whether the connection or the login failed."""
+    done = subprocess.run(["git", "fetch", "-q", "origin", branch], cwd=checkout, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise FetchError(fetch_errors.classify(done.stderr),
+                         f"git fetch: exited {done.returncode}: {done.stderr.strip()[-300:]}")
 
 
 def _git(checkout: Path, *args: str) -> str:
@@ -167,15 +314,3 @@ def _git(checkout: Path, *args: str) -> str:
     if done.returncode != 0:
         raise UpdateError(f"git {args[0]}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
     return done.stdout.strip()
-
-
-def _load_record(platform: Platform) -> dict:
-    """What earlier runs left: per repository, the steps it still owes and the last error."""
-    path = platform.root / RECORD_FILE
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-
-
-def _save_record(platform: Platform, record: dict) -> None:
-    """Write the record for the next run (and for anyone checking why a machine is behind)."""
-    path = platform.root / RECORD_FILE
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

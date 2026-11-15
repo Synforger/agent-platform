@@ -5,14 +5,16 @@ Called by `platform check`; it reads the platform and runs read-only git, Python
 import json
 import os
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from agent_platform._common import launchd
-from agent_platform.check._internal import template_drift
+from agent_platform.check._internal import template_drift, update_lines
 from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
 from agent_platform.cutover import cutover
+from agent_platform.update import record as update_record
 
 
 def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
@@ -26,7 +28,18 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _trust(platform)
     problems += _services(manifest, platform, launchctl)
     problems += _entry_points(manifest, platform)
+    problems += _updates(manifest, platform)
     return problems
+
+
+def update_notes(manifest: Manifest, platform: Platform) -> list[str]:
+    """Lines about what `platform update` is holding back for now: a reload that waits while the tool is busy, a head
+    whose Actions are not done, a repository this machine stands still.
+
+    Like the drift lines these are to read, not problems: they do not change the exit status.
+    """
+    paths = {repo.name: repo.path for repo in manifest.repos}
+    return update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
 
 
 def drift_lines(manifest: Manifest, platform: Platform) -> list[str]:
@@ -173,6 +186,13 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
             problems.append(f"service keeps restarting: {service.label} "
                             f"({fields['runs']} starts, last exit {last_exit}; see {log})")
     return problems
+
+
+def _updates(manifest: Manifest, platform: Platform) -> list[str]:
+    """What `platform update` recorded that needs someone: services it left to a person or failed to reload, fetches
+    failing, and a head that is red or does not work on this machine."""
+    paths = {repo.name: repo.path for repo in manifest.repos}
+    return update_lines.problems(update_record.load(platform), paths, datetime.now().astimezone())
 
 
 def _entry_points(manifest: Manifest, platform: Platform) -> list[str]:

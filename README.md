@@ -33,7 +33,8 @@ bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
 bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
 bin/platform rollback           # undo every switch-over step done so far
-bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs
+bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, and reload the services whose plist changed
+bin/platform reload <label>...  # reload services now, such as one whose program name changed
 ```
 
 `build` writes only under the platform root. The home is left as it is until a switch-over installs what is staged.
@@ -129,14 +130,47 @@ hold_restart = ["pgrep", "-f", "^[^ ]*python[^ ]* -m backend\\.voice_call\\.work
 For each such repository it:
 
 1. leaves the checkout alone, and says so, when it is on another branch, has local changes to tracked files, or has diverged from its branch
-2. fetches the branch and fast-forwards to it
+2. fetches the branch, asks what the repository requires of the new head (below), and fast-forwards to it
 3. syncs the tool's environment when `pyproject.toml` or `uv.lock` changed (the same sync as `build`, with the machine's `extras`)
 4. runs `prepare` when anything changed
-5. restarts the tool's resident services (`keep_alive`, chosen by `tool`, so a machine's own label that `replaces` the product's is the one restarted) when a path under `restart_on` changed and not only paths under `restart_ignore` (such as the service's tests, which the running service never loads), and waits until each runs and is still the same process a few seconds later
+5. runs `activate`, when the repository declares one, after a move
+6. restarts the tool's resident services (`keep_alive`, chosen by `tool`, so a machine's own label that `replaces` the product's is the one restarted) when a path under `restart_on` changed and not only paths under `restart_ignore` (such as the service's tests, which the running service never loads), and waits until each runs and is still the same process a few seconds later
 
-A restart waits while `hold_restart` exits 0, such as during a call. What is left (a held restart, a failed step) is kept in `state/platform/update.json` and done on the next run even when no new commit arrives. A fetch that fails is tried again on the next run, and counts as a failure only after three runs in a row, since another job fetching the same checkout can make one fetch fail on a ref lock. The command prints a line only for what it did, and exits 1 when a repository failed.
+A restart waits while a hold command exits 0, such as during a call. A service can declare its own `hold_restart` in `services.toml` (the same form as the repository's); without one, the repository's applies. A command that cannot be started counts as busy. What is left (a held restart, a failed step) is kept in `state/platform/update.json` and done on the next run even when no new commit arrives. The command prints a line only for what it did, and exits 1 when a repository failed.
 
-`update` does not rewrite plists: a change to `services.toml` or to where an environment lives still needs `build`, then `bootout` and `bootstrap` of that service.
+### A fetch that fails
+
+A fetch that fails is tried again on the next run, and counts as a failure only after three runs in a row, since another job fetching the same checkout can make one fetch fail on a ref lock. Each failed fetch is logged with its kind, read from what git and ssh said: `connection` (timed out, reset, closed, no route or no name), `authentication` (the key or token was refused) or `other`. Git adds "make sure you have the correct access rights" to both of the first two, so the words around it decide. The streak is counted whatever the kinds, and `platform check` names a repository whose fetch has failed three runs in a row, with each kind and how many runs it took.
+
+### What a new head must pass
+
+A repository can ask for more before a new head is taken. Each is declared in `repos.toml` and none is needed by a repository that does not name it:
+
+- `require_ci = true`: every GitHub Actions run on the new head has finished green. A head whose runs are red, still running, or not known (none yet, or `gh` cannot answer) is not taken; the next run asks again, and only while the head differs from the checkout.
+- `verify = [[...], ...]`: commands run one after another in a fresh checkout of the new head (a detached worktree under `cache/platform/verify/`, removed afterwards). All must exit 0. A head that fails is not checked again until a newer one arrives.
+- `activate = [...]`: a command run in the checkout after the move. If it fails right after the move, the checkout goes back to the commit it was at, the failed commit is not tried again until a newer one arrives, and `activate` runs once more on the old one. For a tool without an environment or services.
+- `freeze = "reason"`: this machine leaves the repository where it is. Set it in the machine's `config/platform/repos.toml`, where an entry named like a product repository adds to it. A freeze without a reason is refused.
+
+The guard is updated this way: its head is taken when the whole suite is green on GitHub, this machine runs the install tests and the doctor in a fresh checkout, and `bootstrap-machine.sh` then points the machine's entry points at the clone and ends with the doctor. Nothing of the agents' own settings is distributed by it.
+
+What was held back, and why, is in `update.json` under `held_back`. `platform check` prints a head that is red or does not work on this machine as a problem, and a head still waiting for its Actions or a frozen repository as a line to read.
+
+### Resident services' plists
+
+At the end of each run `update` makes every service's plist again from the manifest files as they are then (a repository pulled in this run may be the manifest itself) and compares it with the one installed in `~/Library/LaunchAgents/`, as parsed contents rather than bytes. A service whose plist is the same is not touched, so running it again changes nothing. A service without an installed plist is the cutover's. For one that differs:
+
+1. If its program, the first word of `ProgramArguments` (the launcher, or the program of a service with `launcher = false`), is not the one installed, it is left: macOS asks for permissions in that name, and the answer needs someone in front of the Mac. The same goes for the job that runs `update` itself, which would end its own run when taken out. `platform check` names each, with the days it has waited, and `platform reload <label>` does it by hand.
+2. If the service's `hold_restart` (or its repository's) says busy, it is left until a later run.
+3. Otherwise it is taken out with `launchctl bootout`, waited for until `launchctl print` no longer lists it (exit 113), given the new plist and loaded with `bootstrap`. A service that is not loaded gets the plist and is not started. A service that keeps running is watched like a restart is.
+4. If any of that fails, the old plist is put back and loaded again. The same plist is tried on three runs, then left until the declaration changes, since each try takes the service down.
+
+A service a machine declares in place of the product's (`replaces`) is handled the same way, since the manifest already holds it instead. A service that runs every so many seconds runs once when it is loaded again. The plist is a copy of the declaration: a key written into the installed file by hand is replaced.
+
+What happened to each service (reloaded, held, waiting, failed) is kept in `update.json` under `services`; `platform check` prints waiting and failed ones as problems and held ones as lines to read.
+
+```sh
+bin/platform reload com.example.tool   # reload now, whatever update leaves to a person; run it in front of the Mac
+```
 
 ## Templates
 
