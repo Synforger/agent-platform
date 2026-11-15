@@ -36,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
                                 help="a Claude Code process that may keep running (the session driving the cutover)")
     commands.add_parser("rollback", help="undo every cutover step done so far, newest first (resumes if stopped)")
     commands.add_parser("update", help="bring each auto-updated checkout to its branch's head, with what the change needs")
+    reload_parser = commands.add_parser("reload", help="reload services now, such as one whose program name changed (run it in front of the Mac)")
+    reload_parser.add_argument("labels", nargs="+", help="the services' labels, as `platform check` names them")
     args = parser.parse_args(argv)
 
     home = Path(args.home).expanduser() if args.home else Path.home()
@@ -65,8 +67,14 @@ def main(argv: list[str] | None = None) -> int:
         return _report(lambda: cutover_step.cutover(manifest, platform, launchctl=launchctl), "cutover")
     if args.command == "rollback":
         return _report(lambda: cutover_step.rollback(platform, launchctl=launchctl), "rollback")
-    if args.command == "update":
-        lines, failures = update_step.update(manifest, platform, launchctl=launchctl)
+    if args.command in ("update", "reload"):
+        if args.command == "update":
+            lines, failures = update_step.update(
+                manifest, platform, launchctl=launchctl, gh=os.environ.get("PLATFORM_GH", "gh"),
+                reload_manifest=lambda: load(Path(args.manifest).expanduser() if args.manifest else MANIFEST_DIR,
+                                             platform.root / PERSONAL_DIR))
+        else:
+            lines, failures = update_step.reload_services(args.labels, manifest, platform, launchctl=launchctl)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
         for line in lines:
             print(f"{stamp} {line}")
@@ -74,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     problems = check_step.check_build(manifest, platform, launchctl=launchctl)
     for problem in problems:
         print(problem)
-    for line in check_step.drift_lines(manifest, platform):
+    for line in check_step.drift_lines(manifest, platform) + check_step.update_notes(manifest, platform):
         print(line)
     print("check: clean" if not problems else f"check: {len(problems)} problem(s)")
     return 0 if not problems else 1

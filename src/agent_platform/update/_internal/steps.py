@@ -1,14 +1,16 @@
-"""Decide which steps a checkout needs after it moved, from the files that changed.
+"""Decide which steps a checkout needs after it moved, from the files that changed, and which command says a service is busy.
 
-Called by update.py; it reads no file and runs nothing, so the tests call it directly.
+Called by update.py and service_reload.py; it reads no file and runs nothing, so the tests call it directly.
 """
-from agent_platform.core.manifest import RepoEntry
+from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 
 SYNC_ENV = "sync-env"
 PREPARE = "prepare"
+ACTIVATE = "activate"
 RESTART = "restart"
-# The order the steps must run in: the environment before what is built in it, both before the restart.
-ORDER = (SYNC_ENV, PREPARE, RESTART)
+# The order the steps must run in: the environment before what is built in it, both before the repository's own
+# activation, and that before the restart.
+ORDER = (SYNC_ENV, PREPARE, ACTIVATE, RESTART)
 # The files whose change means the tool's environment no longer matches.
 ENV_FILES = ("pyproject.toml", "uv.lock")
 
@@ -22,9 +24,18 @@ def steps_after(repo: RepoEntry, changed: list[str], *, has_services: bool) -> l
         steps.append(SYNC_ENV)
     if repo.prepare:
         steps.append(PREPARE)
+    if repo.activate:
+        steps.append(ACTIVATE)
     if has_services and any(_restarts(repo, path) for path in changed):
         steps.append(RESTART)
     return steps
+
+
+def hold_for(service: ServiceEntry, manifest: Manifest) -> tuple[str, ...]:
+    """The command that says the service is busy: its own `hold_restart`, else its repository's (empty: never busy)."""
+    if service.hold_restart:
+        return service.hold_restart
+    return next((repo.hold_restart for repo in manifest.repos if repo.name == service.tool), ())
 
 
 def merged(owed: list[str], new: list[str]) -> list[str]:

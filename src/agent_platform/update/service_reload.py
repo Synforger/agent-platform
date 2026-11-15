@@ -1,0 +1,208 @@
+"""Bring each service's installed plist in line with its declaration, reloading only the services whose plist differs.
+
+Called by `platform update` at the end of every run, and by `platform reload` for a service that update leaves to a
+person. A service whose plist is the same is not touched. One whose program (the name macOS judges permissions by)
+changed, one that is the job running update itself, and one whose `hold_restart` says it is busy are left, and
+what was done or left is kept per label in the record's `services` part, where `platform check` reads it.
+"""
+import hashlib
+import os
+import plistlib
+from datetime import datetime
+from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+from agent_platform._common import launchd
+from agent_platform.build import build
+from agent_platform.build._internal import render
+from agent_platform.core.manifest import Manifest, ServiceEntry
+from agent_platform.core.platform import Platform
+from agent_platform.update._internal import busy, service_plan, steps
+
+WAITING = "waiting"
+HELD = "held"
+RELOADED = "reloaded"
+FAILED = "failed"
+# A reload that fails is tried again on the next runs, since the cause may have been the moment. After this many
+# failures for the same plist it waits for the declaration to change: every attempt takes the service down.
+RELOAD_ATTEMPTS_ALLOWED = 3
+
+
+def reload_services(manifest: Manifest, platform: Platform, state: dict[str, dict], *, launchctl: str, uv: str,
+                    waits: launchd.Waits) -> tuple[list[str], int]:
+    """Reconcile every declared service that has an installed plist; return the lines of what was done and the failures.
+
+    `state` is the record's `services` part and is updated in place.
+    """
+    declared = {service.label for service in manifest.services}
+    for label in [label for label in state if label not in declared]:
+        del state[label]
+    lines: list[str] = []
+    failures = 0
+    for service in manifest.services:
+        done, failed = _reconcile_service(service, manifest, platform, state, launchctl=launchctl, uv=uv,
+                                          waits=waits, force=False)
+        lines += done
+        failures += failed
+    return lines, failures
+
+
+def reload_labels(labels: list[str], manifest: Manifest, platform: Platform, state: dict[str, dict], *,
+                  launchctl: str, uv: str, waits: launchd.Waits) -> tuple[list[str], int]:
+    """Reload the named services now, whatever update would have left to a person (a new program name, a busy tool)."""
+    by_label = {service.label: service for service in manifest.services}
+    lines: list[str] = []
+    failures = 0
+    for label in labels:
+        if label not in by_label:
+            lines.append(f"failed  {label}: not a declared service")
+            failures += 1
+            continue
+        done, failed = _reconcile_service(by_label[label], manifest, platform, state, launchctl=launchctl, uv=uv,
+                                          waits=waits, force=True)
+        lines += done or [f"same    {label}: the installed plist is what the declaration makes"]
+        failures += failed
+    return lines, failures
+
+
+def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Platform, state: dict[str, dict], *,
+                       launchctl: str, uv: str, waits: launchd.Waits, force: bool) -> tuple[list[str], int]:
+    """One service: make its plist, compare it with the installed one, and reload, leave or record the result."""
+    label = service.label
+    installed_path = platform.in_home(f"Library/LaunchAgents/{label}.plist")
+    if not installed_path.is_file():
+        state.pop(label, None)
+        return ([f"failed  {label}: no installed plist (platform cutover installs it)"], 1) if force else ([], 0)
+    try:
+        desired_bytes = build.stage_service(service, manifest, platform, uv).read_bytes()
+    except (render.RenderError, OSError) as error:
+        return [f"failed  {label}: plist not made: {error}"], 1
+    installed_bytes = installed_path.read_bytes()
+    desired = plistlib.loads(desired_bytes)
+    installed = _parse(installed_bytes)
+    digest = hashlib.sha256(desired_bytes).hexdigest()
+    earlier = state.get(label, {})
+    loaded = launchd.is_loaded(launchctl, label)
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    # A reload that failed after taking the service out leaves it not loaded; the same plist then still has to be loaded.
+    owes_load = earlier.get("state") == FAILED and not loaded
+    difference = service_plan.compare(installed, desired)
+    if difference == service_plan.SAME and not owes_load:
+        if earlier.get("state") != RELOADED:
+            state.pop(label, None)
+        return [], 0
+    if (earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
+            and earlier.get("attempts", 0) >= RELOAD_ATTEMPTS_ALLOWED and not force):
+        return [], 0
+    if not force:
+        left = _left_for_later(service, manifest, platform, difference, installed, desired, earlier, digest, now)
+        if left is not None:
+            entry, line = left
+            state[label] = entry
+            return ([line] if line else []), 0
+    entry, line, failed = _reload(service, installed_path, desired_bytes, installed_bytes, digest, earlier, now,
+                                  loaded=loaded, owes_load=owes_load, launchctl=launchctl, waits=waits)
+    state[label] = entry
+    return [line], failed
+
+
+def _left_for_later(service: ServiceEntry, manifest: Manifest, platform: Platform, difference: str,
+                    installed: dict | None, desired: dict, earlier: dict, digest: str,
+                    now: str) -> tuple[dict, str] | None:
+    """The record entry and line for a service that update must not reload itself; None when it may.
+
+    The line is empty when the service was already left for the same reason, so a long wait is said once.
+    """
+    label = service.label
+    reason = _needs_a_person(service, difference)
+    if reason is not None:
+        entry = {"state": WAITING, "reason": reason, "from": service_plan.program_name(installed),
+                 "to": service_plan.program_name(desired), "desired_sha": digest}
+        already = _same_wait(earlier, entry)
+        entry["since"] = earlier["since"] if already else now
+        what = (f"program name {entry['from'] or 'unknown'} -> {entry['to']}" if reason == "name"
+                else "it is the job that runs update itself")
+        return entry, "" if already else f"waiting {label}: {what}; needs `platform reload {label}` in front of the Mac"
+    hold = steps.hold_for(service, manifest)
+    if hold and busy.is_busy(hold, _hold_directory(service, manifest, platform)):
+        already = earlier.get("state") == HELD
+        entry = {"state": HELD, "desired_sha": digest, "since": earlier["since"] if already else now}
+        return entry, "" if already else f"held    {label}: reload waits while `{' '.join(hold)}` says busy"
+    return None
+
+
+def _needs_a_person(service: ServiceEntry, difference: str) -> str | None:
+    """`name` when macOS would ask for permissions again, `self` for update's own job, else None."""
+    if difference == service_plan.NAME:
+        return "name"
+    # launchd passes the job's label down to everything the job starts, so this also names a job whose child runs update.
+    return "self" if os.environ.get("XPC_SERVICE_NAME") == service.label else None
+
+
+def _same_wait(earlier: dict, entry: dict) -> bool:
+    """Whether the service was already waiting for the same reason and the same new program."""
+    return (earlier.get("state") == WAITING and earlier.get("reason") == entry["reason"]
+            and earlier.get("to") == entry["to"])
+
+
+def _hold_directory(service: ServiceEntry, manifest: Manifest, platform: Platform) -> Path:
+    """Where the hold command runs: its repository's checkout, else the platform root."""
+    repo = next((repo for repo in manifest.repos if repo.name == service.tool), None)
+    return platform.repo_dir(repo) if repo and platform.repo_dir(repo).is_dir() else platform.root
+
+
+def _reload(service: ServiceEntry, installed_path: Path, desired_bytes: bytes, installed_bytes: bytes, digest: str,
+            earlier: dict, now: str, *, loaded: bool, owes_load: bool, launchctl: str,
+            waits: launchd.Waits) -> tuple[dict, str, int]:
+    """Take the service out, put the new plist in, load it and watch it; on a failure put the old plist back."""
+    label = service.label
+    load_it = loaded or owes_load
+    step = "bootout"
+    try:
+        if loaded:
+            launchd.bootout(launchctl, label, wait_s=waits.stop_s, look_s=waits.look_s)
+        step = "install"
+        _replace(installed_path, desired_bytes)
+        if load_it:
+            step = "bootstrap"
+            launchd.bootstrap(launchctl, installed_path)
+            step = "start"
+            if service.keep_alive:
+                launchd.wait_until_running(launchctl, label, waits)
+            elif not launchd.is_loaded(launchctl, label):
+                raise launchd.LaunchdError("not loaded after bootstrap")
+    except (launchd.LaunchdError, OSError) as error:
+        message = f"{step}: {error}{_put_back(installed_path, installed_bytes, label, load_it, launchctl)}"
+        same = earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
+        entry = {"state": FAILED, "error": message, "desired_sha": digest,
+                 "attempts": earlier.get("attempts", 0) + 1 if same else 1,
+                 "since": earlier["since"] if same else now}
+        return entry, f"failed  {label}: {message}", 1
+    suffix = "" if load_it else " (not loaded, left as it was)"
+    return {"state": RELOADED, "at": now}, f"reload  {label}{suffix}", 0
+
+
+def _put_back(installed_path: Path, installed_bytes: bytes, label: str, load_it: bool, launchctl: str) -> str:
+    """Write the old plist back and load it if the service is not loaded; return what to add to the failure message."""
+    try:
+        _replace(installed_path, installed_bytes)
+        if load_it and not launchd.is_loaded(launchctl, label):
+            launchd.bootstrap(launchctl, installed_path)
+    except (launchd.LaunchdError, OSError) as error:
+        return f" (and the old plist could not be put back: {error})"
+    return " (the old plist is back)"
+
+
+def _replace(path: Path, content: bytes) -> None:
+    """Write a file so that no reader sees half of it."""
+    fresh = path.with_name(path.name + ".new")
+    fresh.write_bytes(content)
+    fresh.replace(path)
+
+
+def _parse(content: bytes) -> dict | None:
+    """The plist's contents, or None when the file is not a readable plist."""
+    try:
+        return plistlib.loads(content)
+    except (plistlib.InvalidFileException, ExpatError, ValueError):
+        return None

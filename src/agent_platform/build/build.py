@@ -13,7 +13,7 @@ import tomllib
 from pathlib import Path
 
 from agent_platform.build._internal import render
-from agent_platform.core.manifest import Manifest, RepoEntry
+from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 
 CLONE_SETTINGS = "config/platform/clone.toml"
@@ -135,15 +135,7 @@ def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
     (staged / "bin").mkdir(parents=True, exist_ok=True)
     lines = []
     for service in manifest.services:
-        body = render.plist(service, manifest, platform, uv)
-        # launchd does not create the folders a job runs and logs in. The ones in a role's folder (state, cache, ...)
-        # are made here; a repository's folder is left to its clone or to the cutover that moves it in.
-        for folder in (Path(body["WorkingDirectory"]), Path(body["StandardOutPath"]).parent):
-            if any(folder.is_relative_to(platform.root / role) for role in manifest.roles):
-                folder.mkdir(parents=True, exist_ok=True)
-        path = staged / "launchd" / f"{service.label}.plist"
-        path.write_bytes(plistlib.dumps(body))
-        lines.append(f"staged  launchd/{path.name}")
+        lines.append(f"staged  launchd/{stage_service(service, manifest, platform, uv).name}")
     for command in manifest.commands:
         path = staged / "bin" / command.name
         path.write_text(render.command_script(command, manifest, platform), encoding="utf-8")
@@ -153,6 +145,20 @@ def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
     (staged / "links.json").write_text(json.dumps(links, indent=2) + "\n", encoding="utf-8")
     lines.append(f"staged  links.json ({len(links)} links)")
     return lines
+
+
+def stage_service(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str) -> Path:
+    """Write one service's plist under staged/launchd/ and return its path."""
+    body = render.plist(service, manifest, platform, uv)
+    # launchd does not create the folders a job runs and logs in. The ones in a role's folder (state, cache, ...)
+    # are made here; a repository's folder is left to its clone or to the cutover that moves it in.
+    for folder in (Path(body["WorkingDirectory"]), Path(body["StandardOutPath"]).parent):
+        if any(folder.is_relative_to(platform.root / role) for role in manifest.roles):
+            folder.mkdir(parents=True, exist_ok=True)
+    path = platform.staged_dir() / "launchd" / f"{service.label}.plist"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(plistlib.dumps(body))
+    return path
 
 
 def _clone_rewrites(platform: Platform) -> list[tuple[str, str]]:

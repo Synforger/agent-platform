@@ -24,6 +24,15 @@ class RepoEntry:
     restart_on: tuple[str, ...] = ()
     restart_ignore: tuple[str, ...] = ()
     hold_restart: tuple[str, ...] = ()
+    # Only a head whose GitHub Actions have all finished green is taken.
+    require_ci: bool = False
+    # Commands run in a fresh checkout of the new head before it is taken; every one must exit 0.
+    verify: tuple[tuple[str, ...], ...] = ()
+    # A command run in the checkout after a move (such as re-arming the tool's entry points); if it fails the checkout
+    # goes back to where it was. For a tool without an environment or services.
+    activate: tuple[str, ...] = ()
+    # This machine leaves the repository where it is, for the reason given (set in config/platform/repos.toml).
+    freeze: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,9 @@ class ServiceEntry:
     # launchd's ProcessType. Unset keeps launchd's default; "Interactive" keeps a service that the operator is
     # looking at from being put behind other work when CPU and memory run short.
     process_type: str | None = None
+    # A command that exits 0 while the service is busy: a restart or a reload of its plist then waits for a later run.
+    # Unset, the repository's own `hold_restart` (the repository named by `tool`) applies.
+    hold_restart: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,15 +108,24 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
         envs=layout["envs"],
-        repos=tuple(RepoEntry(**{**entry, **{key: tuple(entry.get(key, ()))
-                                             for key in ("prepare", "extras", "restart_on", "restart_ignore",
-                                                         "hold_restart")}})
-                    for entry in repos),
+        repos=tuple(_repo(entry) for entry in repos),
         links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),
-        services=tuple(ServiceEntry(**{**entry, "program": tuple(entry["program"])}) for entry in services),
+        services=tuple(ServiceEntry(**{**entry, "program": tuple(entry["program"]),
+                                       "hold_restart": tuple(entry.get("hold_restart", ()))})
+                       for entry in services),
     )
+
+
+def _repo(entry: dict) -> RepoEntry:
+    """One `[[repo]]` table as a RepoEntry; a `freeze` without a reason is refused."""
+    if "freeze" in entry and not str(entry["freeze"]).strip():
+        raise ValueError(f"repo {entry['name']}: freeze needs a reason, so that `platform check` can say why it stands still")
+    lists = {key: tuple(entry.get(key, ())) for key in ("prepare", "extras", "restart_on", "restart_ignore",
+                                                         "hold_restart", "activate")}
+    verify = tuple(tuple(command) for command in entry.get("verify", ()))
+    return RepoEntry(**{**entry, **lists, "verify": verify})
 
 
 def _merged(product: list[dict], personal: list[dict]) -> list[dict]:

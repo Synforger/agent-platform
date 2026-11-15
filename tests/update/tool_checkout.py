@@ -1,0 +1,129 @@
+"""A made-up platform with one auto-updated tool, its remote and the fakes that watch what `platform update` does to it.
+
+Used by the tests of `platform update` (test_update.py, test_gate.py).
+"""
+import dataclasses
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
+from agent_platform.core.platform import Platform
+from agent_platform.update import record, update
+from conftest import git, remote
+
+# Logs every call; `print` answers running with pid 42, or not running while the `down` file exists.
+LAUNCHCTL = """#!/bin/sh
+echo "$@" >> "{log}"
+if [ "$1" = print ]; then
+  if [ -e "{down}" ]; then printf '\\tstate = not running\\n'; else printf '\\tstate = running\\n\\tpid = 42\\n'; fi
+fi
+exit 0
+"""
+
+
+# A gh that logs its calls and answers: the pull requests of a commit from `pulls.json` (none when it is not there), the
+# check-runs of a commit from `ci-<commit>.json` when there is one, else from `ci.json` (an error when it is not there).
+GH = r"""#!/bin/sh
+echo "$@" >> "{log}"
+case "$2" in
+  */pulls) cat "{answers}/pulls.json" 2>/dev/null || echo "[]" ;;
+  *) commit=$(echo "$2" | sed 's#.*/commits/\([^/]*\)/.*#\1#')
+     cat "{answers}/ci-$commit.json" 2>/dev/null || cat "{answer}" || exit 4 ;;
+esac
+"""
+
+
+class Made:
+    """A platform with one auto-updated tool cloned from a made-up remote, and the files the fakes look at."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.url = remote(tmp_path, "tool", "develop", {"backend/app.py": "a = 1\n", "docs/use.md": "use\n"})
+        self.platform = Platform(root=tmp_path / "root", home=tmp_path / "home")
+        self.checkout = self.platform.root / "tools/tool"
+        git("clone", "-q", "-b", "develop", self.url, str(self.checkout))
+        self.built = tmp_path / "built.txt"
+        self.broken = tmp_path / "prepare-fails"
+        self.busy = tmp_path / "busy"
+        self.down = tmp_path / "down"
+        self.log = tmp_path / "launchctl.log"
+        self.launchctl = tmp_path / "launchctl"
+        self.launchctl.write_text(LAUNCHCTL.format(log=self.log, down=self.down))
+        self.launchctl.chmod(0o755)
+        self.ci_answer = tmp_path / "ci.json"
+        self.ci_log = tmp_path / "gh.log"
+        self.gh = tmp_path / "gh"
+        self.gh.write_text(GH.format(log=self.ci_log, answer=self.ci_answer, answers=tmp_path))
+        self.gh.chmod(0o755)
+        self.upstream = tmp_path / "upstream"
+        git("clone", "-q", "-b", "develop", self.url, str(self.upstream))
+        repo = RepoEntry(name="tool", url=self.url, path="tools/tool", branch="develop",
+                         prepare=("sh", "-c", f'test ! -e "{self.broken}" && echo built >> "{self.built}"'),
+                         auto_update=True, restart_on=("backend/",), hold_restart=("test", "-e", str(self.busy)))
+        services = (_service("com.example.tool", keep_alive=True), _service("com.example.hourly", keep_alive=False))
+        self.manifest = Manifest(folders=(), roles=("state",), envs="envs", repos=(repo,), services=services)
+
+    def push(self, files: dict[str, str]) -> None:
+        """Commit `files` upstream, as a merge on the remote would."""
+        for relative, text in files.items():
+            (self.upstream / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self.upstream / relative).write_text(text)
+        git("add", ".", cwd=self.upstream)
+        git("-c", "user.name=t", "-c", "user.email=noreply@github.com", "commit", "-q", "-m", "change", cwd=self.upstream)
+        git("push", "-q", "origin", "develop", cwd=self.upstream)
+
+    def run(self) -> tuple[list[str], int]:
+        """One `platform update`."""
+        return update.update(self.manifest, self.platform, launchctl=str(self.launchctl), gh=str(self.gh))
+
+    def declare(self, **fields) -> None:
+        """Change fields of the tool's repository entry (`require_ci`, `verify`, ...)."""
+        repo = dataclasses.replace(self.manifest.repos[0], **fields)
+        self.manifest = dataclasses.replace(self.manifest, repos=(repo,))
+
+    def ci(self, *runs: tuple[str, str, str | None]) -> None:
+        """Make GitHub answer with these check runs: (name, status, conclusion)."""
+        self.ci_answer.write_text(json.dumps({"check_runs": [
+            {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
+
+    def ci_of_pull(self, number: int, merged_as: str, head: str, *runs: tuple[str, str, str | None]) -> None:
+        """Make GitHub say the commit `merged_as` has no run of its own and was made by pull request `number`, whose
+        head `head` has these check runs."""
+        self.ci_answer.write_text(json.dumps({"check_runs": []}))
+        (self.ci_answer.parent / "pulls.json").write_text(json.dumps(
+            [{"number": number, "merge_commit_sha": merged_as, "head": {"sha": head}}]))
+        (self.ci_answer.parent / f"ci-{head}.json").write_text(json.dumps({"check_runs": [
+            {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
+
+    def held_back(self) -> dict | None:
+        """What the update recorded as holding the tool back."""
+        return self.record().get("held_back")
+
+    def record(self) -> dict:
+        """What the update left for the tool in state/platform/update.json."""
+        return record.load(self.platform)["repos"]["tool"]
+
+    def restarts(self) -> list[str]:
+        """The kickstart calls the made-up launchctl received."""
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return [call for call in calls if call.startswith("kickstart")]
+
+    def head(self, checkout: Path) -> str:
+        """The commit a checkout is at."""
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=checkout, capture_output=True, text=True).stdout.strip()
+
+
+def _service(label: str, *, keep_alive: bool) -> ServiceEntry:
+    """A service of the made-up tool."""
+    return ServiceEntry(label=label, tool="tool", working_directory="{root}", program=("true",), logs="{root}/x",
+                        keep_alive=keep_alive)
+
+
+@pytest.fixture()
+def made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Made:
+    monkeypatch.setattr(update, "SETTLE_S", 0)
+    monkeypatch.setattr(update, "START_WAIT_S", 0.2)
+    monkeypatch.setattr(update, "LOOK_INTERVAL_S", 0.01)
+    return Made(tmp_path)

@@ -355,23 +355,18 @@ def _start_service(launchctl: str, label: str, platform: Platform, *, missing_ok
         if missing_ok:
             return
         raise CutoverError(f"bootstrap {label}: {plist_path} is missing")
-    done = subprocess.run([launchctl, "bootstrap", launchd.domain(), str(plist_path)], capture_output=True, text=True)
-    if done.returncode != 0:
-        raise CutoverError(f"bootstrap {label}: exited {done.returncode}: {done.stderr.strip()[-300:]}")
+    try:
+        launchd.bootstrap(launchctl, plist_path)
+    except launchd.LaunchdError as error:
+        raise CutoverError(f"bootstrap {label}: {error}") from error
 
 
 def _stop_service(launchctl: str, label: str) -> None:
-    """Take a service out of the user's launchd domain and return once launchd no longer lists it.
-
-    A service that was not loaded counts as stopped, so bootout's own exit status is not looked at.
-    """
-    target = f"{launchd.domain()}/{label}"
-    subprocess.run([launchctl, "bootout", target], capture_output=True, text=True)
-    deadline = time.monotonic() + STOP_WAIT_S
-    while subprocess.run([launchctl, "print", target], capture_output=True).returncode == 0:
-        if time.monotonic() > deadline:
-            raise CutoverError(f"bootout {label}: still loaded {STOP_WAIT_S:g} s after bootout")
-        time.sleep(STOP_LOOK_INTERVAL_S)
+    """Take a service out of the user's launchd domain and return once launchd no longer lists it."""
+    try:
+        launchd.bootout(launchctl, label, wait_s=STOP_WAIT_S, look_s=STOP_LOOK_INTERVAL_S)
+    except launchd.LaunchdError as error:
+        raise CutoverError(f"bootout {label}: {error}") from error
 
 
 def _make_parents(folder: Path) -> list[str]:
