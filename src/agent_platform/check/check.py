@@ -15,6 +15,7 @@ from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
 from agent_platform.cutover import cutover
 from agent_platform.update import record as update_record
+from agent_platform.update import service_reload
 
 
 def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
@@ -157,6 +158,9 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
     declared after the cutover that nothing has installed (update reloads only what is installed)."""
     done = cutover.done_steps(platform)
     switched = any(step.startswith("start:") for step in done)
+    # A service whose reload waits for a person is named once, by _updates, with both names and the command to run.
+    waiting = {label for label, entry in update_record.load(platform).get("services", {}).items()
+               if entry.get("state") == service_reload.WAITING}
     problems = []
     for service in manifest.services:
         if f"start:{service.label}" not in done:
@@ -171,14 +175,8 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
             continue
         fields = launchd.print_fields(shown.stdout)
         through_launcher = fields.get("program") == str(platform.launcher_path())
-        if service.launcher and not through_launcher:
-            problems.append(f"service not started through the launcher: {service.label} "
-                            f"(macOS asks for permissions in the name of {fields.get('program', 'unknown')}; "
-                            f"platform build, then bootout and bootstrap it)")
-        elif not service.launcher and through_launcher:
-            problems.append(f"service started through the launcher although it declares launcher = false: "
-                            f"{service.label} (its own permissions do not apply; platform build, then bootout and "
-                            f"bootstrap it)")
+        if service.label not in waiting:
+            problems += _launcher_mismatch(service.label, service.launcher, through_launcher, fields)
         if not service.keep_alive:
             continue
         log = platform.expand(service.logs) + ".err"
@@ -191,6 +189,18 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
             problems.append(f"service keeps restarting: {service.label} "
                             f"({fields['runs']} starts, last exit {last_exit}; see {log})")
     return problems
+
+
+def _launcher_mismatch(label: str, declares_launcher: bool, through_launcher: bool, fields: dict[str, str]) -> list[str]:
+    """The line for a service started otherwise than its declaration says, through the launcher or not."""
+    if declares_launcher and not through_launcher:
+        return [f"service not started through the launcher: {label} "
+                f"(macOS asks for permissions in the name of {fields.get('program', 'unknown')}; "
+                f"platform build, then bootout and bootstrap it)"]
+    if not declares_launcher and through_launcher:
+        return [f"service started through the launcher although it declares launcher = false: "
+                f"{label} (its own permissions do not apply; platform build, then bootout and bootstrap it)"]
+    return []
 
 
 def _updates(manifest: Manifest, platform: Platform) -> list[str]:

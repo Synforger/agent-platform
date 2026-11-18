@@ -10,6 +10,7 @@ from agent_platform.build import build
 from agent_platform.check import check
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
+from agent_platform.update import record as update_record
 
 PERSON = """
 claude_config_dirs = ["~/.claude", "~/.claude-work"]
@@ -144,6 +145,17 @@ def test_a_service_started_without_the_launcher_is_named(switched: tuple[object,
     assert _problems(switched) == [
         "service not started through the launcher: com.example.tool "
         "(macOS asks for permissions in the name of /envs/tool/bin/tool; platform build, then bootout and bootstrap it)"]
+
+
+def test_a_service_whose_reload_waits_for_a_person_is_left_to_that_line(
+        switched: tuple[object, Platform, Path]) -> None:
+    _, platform, _ = switched
+    (platform.home.parent / "shown/com.example.tool").write_text(RUNNING.replace("@launcher@", "/envs/tool/bin/tool"))
+    update_record.save(platform, {"services": {"com.example.tool": {
+        "state": "waiting", "reason": "name", "from": "/envs/tool/bin/tool", "to": str(platform.launcher_path()),
+        "since": "2026-01-01T00:00:00+00:00"}}})
+
+    assert _problems(switched) == []
 
 
 @pytest.fixture()
