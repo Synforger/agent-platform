@@ -1,4 +1,5 @@
 """What `platform check` says about what `platform update` recorded."""
+import dataclasses
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -84,3 +85,19 @@ def test_a_fetch_streak_of_mixed_kinds_names_each_kind() -> None:
                       "fetch_kinds": {"connection": 2, "authentication": 1}, "error": "x"}}
     [line] = update_lines.problems({"repos": repos}, {"tool": "tools/tool"}, NOW)
     assert line.startswith("fetch failing: tools/tool (connection x2, authentication x1, 3 runs in a row")
+
+
+def test_an_auto_updated_repo_with_resident_services_and_no_restart_on_is_named() -> None:
+    from agent_platform.core.manifest import ServiceEntry
+    service = ServiceEntry(label="com.example.agent", tool="agent", working_directory="{root}", program=("true",),
+                           logs="{root}/x", keep_alive=True)
+    timer = ServiceEntry(label="com.example.timer", tool="timer", working_directory="{root}", program=("true",),
+                         logs="{root}/x", keep_alive=False)
+    repos = (RepoEntry(name="agent", url="u", path="tools/agent", branch="main", auto_update=True),
+             RepoEntry(name="timer", url="u", path="tools/timer", branch="main", auto_update=True),
+             RepoEntry(name="ok", url="u", path="tools/ok", branch="main", auto_update=True, restart_on=("src/",)))
+    manifest = Manifest(folders=(), roles=(), envs="envs", repos=repos, links=(), commands=(),
+                        services=(service, timer, dataclasses.replace(service, label="com.example.ok", tool="ok")))
+    assert check._restart_on(manifest) == [
+        "auto-updated repo restarts no service: tools/agent (it has resident services and no restart_on; "
+        "declare the paths whose change restarts them)"]
