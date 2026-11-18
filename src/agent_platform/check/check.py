@@ -30,6 +30,7 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _services(manifest, platform, launchctl)
     problems += _entry_points(manifest, platform)
     problems += _updates(manifest, platform)
+    problems += _restart_on(manifest)
     return problems
 
 
@@ -201,6 +202,15 @@ def _launcher_mismatch(label: str, declares_launcher: bool, through_launcher: bo
         return [f"service started through the launcher although it declares launcher = false: "
                 f"{label} (its own permissions do not apply; platform build, then bootout and bootstrap it)"]
     return []
+
+
+def _restart_on(manifest: Manifest) -> list[str]:
+    """Auto-updated repositories whose resident services a merged change would never reach: they keep running and no
+    `restart_on` names the paths whose change restarts them, so update pulls and builds but the old process stays."""
+    kept = {service.tool for service in manifest.services if service.keep_alive}
+    return [f"auto-updated repo restarts no service: {repo.path} (it has resident services and no restart_on; "
+            f"declare the paths whose change restarts them)"
+            for repo in manifest.repos if repo.auto_update and repo.name in kept and not repo.restart_on]
 
 
 def _updates(manifest: Manifest, platform: Platform) -> list[str]:
