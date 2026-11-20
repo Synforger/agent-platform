@@ -57,6 +57,9 @@ auto_update = true
 require_ci = true
 verify = [["bats", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"]]
 activate = ["bash", "scripts/bootstrap-machine.sh"]
+# The client's message and ticket checks are command lines in its configuration that call the guard's peers.py; the
+# client passes what it is not told to check, so a missing one goes unnoticed. The guard knows the right lines.
+check = ["bash", "scripts/client-checks.sh", "--root", "{root}"]
 
 [[repo]]
 name = "pptx-agent-maker"
