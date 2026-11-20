@@ -16,6 +16,20 @@ RED = ("test", "completed", "failure")
 RUNNING = ("test", "in_progress", None)
 
 
+def test_a_hand_pull_is_restarted_even_while_the_next_head_is_held_back(made: Made) -> None:
+    made.declare(require_ci=True, url=GITHUB)
+    assert made.run() == ([], 0)
+    made.push({"backend/app.py": "a = 2\n"})
+    git("pull", "-q", "--ff-only", cwd=made.checkout)
+    pulled = made.head(made.checkout)
+    made.push({"backend/app.py": "a = 3\n"})
+    made.ci(RED)
+    lines, failures = made.run()
+    assert failures == 0 and lines[0].startswith("caught  tools/tool") and lines[1].startswith("held    tools/tool: ")
+    assert made.head(made.checkout) == pulled and len(made.restarts()) == 1
+    assert made.record()["applied"] == pulled
+
+
 def test_a_head_is_taken_only_once_its_actions_are_green(made: Made) -> None:
     made.declare(require_ci=True, url=GITHUB)
     made.push({"backend/app.py": "a = 2\n"})
@@ -145,7 +159,8 @@ def test_a_checkout_someone_moved_to_the_failed_commit_is_activated_again_and_cl
     assert failures == 1 and "activate failed on" in lines[0] and made.held_back()["why"] == "activate-failed"
     unwell.unlink()
     lines, failures = made.run()
-    assert failures == 0 and lines == [f'activate tools/tool (sh -c test ! -e "{unwell}")']
+    # The hand move brought a backend change nobody restarted, so the restart owed for it follows the activation.
+    assert failures == 0 and lines == [f'activate tools/tool (sh -c test ! -e "{unwell}")', "restart com.example.tool"]
     assert made.held_back() is None
 
 
