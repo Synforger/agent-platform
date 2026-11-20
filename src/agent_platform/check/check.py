@@ -17,6 +17,12 @@ from agent_platform.cutover import cutover
 from agent_platform.update import record as update_record
 from agent_platform.update import service_reload
 
+# How long a repository's own check may take. `platform check` runs at every agent's startup, so a check that hangs
+# would hold the startup screen; past this it is named as not finished.
+TOOL_CHECK_TIMEOUT_S = 30
+# How much of a failed check's error output is shown when it printed no lines of its own.
+TOOL_CHECK_OUTPUT_TAIL = 300
+
 
 def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
     """Every problem found, one line each (an empty list means the build is whole)."""
@@ -31,6 +37,7 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _entry_points(manifest, platform)
     problems += _updates(manifest, platform)
     problems += _restart_on(manifest)
+    problems += _tool_checks(manifest, platform)
     return problems
 
 
@@ -211,6 +218,35 @@ def _restart_on(manifest: Manifest) -> list[str]:
     return [f"auto-updated repo restarts no service: {repo.path} (it has resident services and no restart_on; "
             f"declare the paths whose change restarts them)"
             for repo in manifest.repos if repo.auto_update and repo.name in kept and not repo.restart_on]
+
+
+def _tool_checks(manifest: Manifest, platform: Platform) -> list[str]:
+    """What each repository's own `check` command says is wrong with how this machine uses the tool, one line per line
+    it prints (a repository that is not checked out is already named as missing)."""
+    problems = []
+    for repo in manifest.repos:
+        checkout = platform.repo_dir(repo)
+        if not repo.check or repo.adopt or not _is_checkout(checkout):
+            continue
+        command = [platform.expand(word) for word in repo.check]
+        shown = " ".join(command)
+        try:
+            done = subprocess.run(command, cwd=checkout, capture_output=True, text=True, timeout=TOOL_CHECK_TIMEOUT_S,
+                                  env={**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)})
+        except OSError as error:
+            problems.append(f"tool check did not run: {repo.path} ({shown}: {error})")
+            continue
+        except subprocess.TimeoutExpired:
+            problems.append(f"tool check did not finish: {repo.path} ({shown}: still running after "
+                            f"{TOOL_CHECK_TIMEOUT_S} s, stopped)")
+            continue
+        if done.returncode == 0:
+            continue
+        lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+        if not lines:
+            lines = [f"{shown} exited {done.returncode}: {done.stderr.strip()[-TOOL_CHECK_OUTPUT_TAIL:]}"]
+        problems += [f"tool check: {repo.path}: {line}" for line in lines]
+    return problems
 
 
 def _updates(manifest: Manifest, platform: Platform) -> list[str]:
