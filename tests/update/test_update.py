@@ -51,7 +51,8 @@ def test_a_failed_build_is_counted_kept_and_done_again_on_the_next_run(made: Mad
     made.broken.unlink()
     assert made.run()[1] == 0
     assert made.built.read_text() == "built\n" and len(made.restarts()) == 1
-    assert made.record() | {"checked_at": ""} == {"owed": [], "error": None, "fetch_failures": 0, "checked_at": ""}
+    assert made.record() | {"checked_at": ""} == {"owed": [], "error": None, "fetch_failures": 0, "checked_at": "",
+                                                  "applied": made.head(made.checkout)}
 
 
 def test_a_service_that_does_not_come_back_is_a_failure(made: Made) -> None:
@@ -119,6 +120,27 @@ def test_a_hold_command_that_cannot_be_started_counts_as_busy(made: Made) -> Non
     made.push({"backend/app.py": "a = 8\n"})
     lines, failures = made.run()
     assert failures == 0 and lines[-1].startswith("held    tools/tool") and made.restarts() == []
+
+
+def test_a_checkout_pulled_by_hand_gets_the_steps_of_its_move_on_the_next_run(made: Made) -> None:
+    assert made.run() == ([], 0)
+    before = made.head(made.checkout)
+    made.push({"backend/app.py": "a = 10\n"})
+    git("pull", "-q", "--ff-only", cwd=made.checkout)
+    lines, failures = made.run()
+    assert failures == 0
+    assert lines[0] == f"caught  tools/tool {before[:7]}..{made.head(made.checkout)[:7]} moved outside the update (1 files)"
+    assert made.built.read_text() == "built\n"
+    assert len(made.restarts()) == 1 and lines[-1] == "restart com.example.tool"
+    assert made.record()["applied"] == made.head(made.checkout)
+    assert made.run() == ([], 0)
+
+
+def test_a_hand_pull_before_anything_was_recorded_is_not_guessed_at(made: Made) -> None:
+    made.push({"backend/app.py": "a = 11\n"})
+    git("pull", "-q", "--ff-only", cwd=made.checkout)
+    assert made.run() == ([], 0)
+    assert made.restarts() == [] and made.record()["applied"] == made.head(made.checkout)
 
 
 def test_a_step_whose_command_is_missing_is_a_failure_kept_for_the_next_run(made: Made) -> None:

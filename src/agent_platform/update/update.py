@@ -4,7 +4,9 @@ Called by `platform update`, which the platform's resident service runs every fe
 change merged anywhere reaches each machine's running copy without anyone carrying it there. A checkout on
 another branch, with local changes, or diverged from its branch is left alone and reported. What could not be
 finished (a failed step, or a restart held while the tool says it is busy) is kept in state/platform/update.json
-and done on the next run, even when no new commit has arrived. At the end of each run the plists of the resident
+and done on the next run, even when no new commit has arrived. The record also keeps the commit the steps were
+last owed for (`applied`), so a checkout someone pulled by hand still gets the sync, prepare and restart its move
+needs on the next run. At the end of each run the plists of the resident
 services are made again from the declaration, and the services whose installed plist differs are reloaded
 (service_reload.py). A repository can also ask for more before a new head is taken: GitHub's Actions green on it
 (`require_ci`), commands that pass in a fresh checkout of it (`verify`), and an `activate` command after the move that
@@ -113,7 +115,7 @@ def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict]
             continue
         earlier = repos.get(repo.name, {})
         owed = list(earlier.get("owed", []))
-        entry = {"owed": owed, "error": None, "fetch_failures": 0}
+        entry = {"owed": owed, "error": None, "fetch_failures": 0, "applied": earlier.get("applied")}
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         try:
             lines += _update_repo(manifest, platform, repo, owed, entry, earlier.get("held_back"), now,
@@ -179,22 +181,32 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = [service for service in manifest.services if service.tool == repo.name and service.keep_alive]
     labels = [service.label for service in services]
-    owed_before = list(owed)
     lines = []
+    applied = _applied_base(checkout, entry["applied"], head)
+    if applied != head:
+        # Someone moved the checkout forward outside the update (a pull by hand): owe what that move needs.
+        changed = _git(checkout, "diff", "--name-only", applied, head).splitlines()
+        owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
+        lines.append(f"caught  {repo.path} {applied[:7]}..{head[:7]} moved outside the update ({len(changed)} files)")
+    entry["applied"] = head
+    owed_before = list(owed)
+    came_from = None
     if head != target:
         if subprocess.run(["git", "merge-base", "--is-ancestor", head, target], cwd=checkout).returncode != 0:
-            return [f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"]
+            return lines + [f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"]
         blocked = _may_not_take(platform, repo, checkout, target, entry, held_before, now, gh=gh)
         if blocked is not None:
-            return blocked
-        _git(checkout, "merge", "-q", "--ff-only", target)
-        changed = _git(checkout, "diff", "--name-only", head, target).splitlines()
-        owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
-        lines.append(f"pulled  {repo.path} {head[:7]}..{target[:7]} ({len(changed)} files)")
+            lines += blocked
+        else:
+            _git(checkout, "merge", "-q", "--ff-only", target)
+            changed = _git(checkout, "diff", "--name-only", head, target).splitlines()
+            owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
+            lines.append(f"pulled  {repo.path} {head[:7]}..{target[:7]} ({len(changed)} files)")
+            entry["applied"] = target
+            came_from = head
     elif held_before and held_before["why"] == HELD_ACTIVATE and held_before.get("commit") == head and repo.activate:
         # Someone brought the checkout to the commit whose activation failed: say whether it works now.
         owed[:] = steps.merged(owed, [steps.ACTIVATE])
-    came_from = head if head != target else None
     for step in list(owed):
         hold = _holding(step, services, manifest, checkout)
         if hold:
@@ -206,6 +218,19 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
             lines += _run_step(manifest, platform, repo, step, labels, launchctl=launchctl, uv=uv)
         owed.remove(step)
     return lines
+
+
+def _applied_base(checkout: Path, applied: str | None, head: str) -> str:
+    """The commit the steps were last owed for when the checkout has since moved forward from it, else `head`.
+
+    Nothing recorded (the first run), the same commit, or a commit `head` does not descend from (a reset back)
+    gives `head`: only a forward move can be read as changed files the running copy has not taken.
+    """
+    if not applied or applied == head:
+        return head
+    descends = subprocess.run(["git", "merge-base", "--is-ancestor", applied, head], cwd=checkout,
+                              capture_output=True).returncode == 0
+    return applied if descends else head
 
 
 def _may_not_take(platform: Platform, repo: RepoEntry, checkout: Path, target: str, entry: dict,
@@ -251,6 +276,7 @@ def _activate(platform: Platform, repo: RepoEntry, checkout: Path, came_from: st
     if came_from is None:
         raise UpdateError(f"activate failed on {commit[:7]}: {failure}")
     _git(checkout, "checkout", "-q", "-B", repo.branch, came_from)
+    entry["applied"] = came_from
     again = gate.run(repo.activate, checkout, platform, timeout_s=gate.ACTIVATE_TIMEOUT_S)
     owed[:] = owed_before
     raise UpdateError(f"activate failed on {commit[:7]}, back at {came_from[:7]}"
