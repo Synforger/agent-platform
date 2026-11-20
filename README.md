@@ -19,6 +19,16 @@ One folder for everything an agent works with: its tools, its body, the settings
 
 A tool given `AGENT_PLATFORM_ROOT` builds its own paths as `<root>/<role>/<tool>/` for `config`, `secrets`, `state`, `references` and `cache`. Without it the tool keeps its own defaults, so a tool works the same outside a platform.
 
+A tool that knows how this machine must be set up to use it, beyond what the platform builds, declares a command for `platform check` to ask:
+
+```toml
+[[repo]]
+name = "example-tool"
+check = ["python3", "scripts/check-setup.py", "--root", "{root}"]
+```
+
+`check` runs it in the repository's checkout with `AGENT_PLATFORM_ROOT` set, `{root}` and `{home}` filled in, and 30 s to finish. Exit 0 means all is well. Any other exit makes every line it printed a problem (`tool check: <path>: <line>`), or one problem with the end of its error output when it printed none. A command that cannot start or does not finish is a problem too. The command only reads: it is run at every agent's startup, and what it names is fixed by the person or the tool that owns it. An example is a tool another tool's configuration calls: the called tool knows the right command lines, so it is the one that checks that the configuration has them.
+
 ## Files
 
 - `layout.toml` — the top-level folders, the roles, and the entry points in the home that lead into the platform (links and commands)

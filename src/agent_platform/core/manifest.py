@@ -31,6 +31,10 @@ class RepoEntry:
     # A command run in the checkout after a move (such as re-arming the tool's entry points); if it fails the checkout
     # goes back to where it was. For a tool without an environment or services.
     activate: tuple[str, ...] = ()
+    # A command `platform check` runs in the checkout to ask the tool whether this machine is set up to use it (such as
+    # another tool's configuration calling the tool's entry points). It exits 0 when all is well; otherwise every line
+    # it prints is a problem.
+    check: tuple[str, ...] = ()
     # This machine leaves the repository where it is, for the reason given (set in config/platform/repos.toml).
     freeze: str | None = None
 
@@ -123,7 +127,7 @@ def _repo(entry: dict) -> RepoEntry:
     if "freeze" in entry and not str(entry["freeze"]).strip():
         raise ValueError(f"repo {entry['name']}: freeze needs a reason, so that `platform check` can say why it stands still")
     lists = {key: tuple(entry.get(key, ())) for key in ("prepare", "extras", "restart_on", "restart_ignore",
-                                                         "hold_restart", "activate")}
+                                                         "hold_restart", "activate", "check")}
     verify = tuple(tuple(command) for command in entry.get("verify", ()))
     return RepoEntry(**{**entry, **lists, "verify": verify})
 
