@@ -43,7 +43,7 @@ bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
 bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
 bin/platform rollback           # undo every switch-over step done so far
-bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, and reload the services whose plist changed
+bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, reload the services whose plist changed, and cut logs past 5 MB
 bin/platform reload <label>...  # reload services now, such as one whose program name changed
 ```
 
@@ -183,6 +183,10 @@ What happened to each service (reloaded, held, waiting, failed) is kept in `upda
 ```sh
 bin/platform reload com.example.tool   # reload now, whatever update leaves to a person; run it in front of the Mac
 ```
+
+### Logs
+
+Each run of `update` ends by cutting the services' logs: every `StandardOutPath` and `StandardErrorPath` of an installed plist of a declared service that has reached 5 MB is copied to `<log>.1` and emptied in place, and the earlier pieces move up to `<log>.3`; the one past it is dropped. launchd opens these files for appending, so the service goes on writing from the start of the same file and nothing restarts; lines written between the copy and the emptying are lost. A line `rotate  <log>` says which were cut.
 
 ## Templates
 

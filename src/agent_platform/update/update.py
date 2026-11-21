@@ -24,7 +24,7 @@ from agent_platform._common import launchd
 from agent_platform.build.build import BuildError, prepare_repo, sync_env
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
-from agent_platform.update import record as update_record, service_reload
+from agent_platform.update import log_rotation, record as update_record, service_reload
 from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, steps
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
 
@@ -63,7 +63,8 @@ class FetchError(UpdateError):
 
 def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl", gh: str = "gh",
            reload_manifest: Callable[[], Manifest] | None = None) -> tuple[list[str], int]:
-    """Update every repository marked `auto_update`, then reload the services whose plist changed; return the lines and the failures.
+    """Update every repository marked `auto_update`, reload the services whose plist changed, then cut the services'
+    logs that grew too large; return the lines and the failures.
 
     A repository with nothing to do adds no line. Only one update runs at a time on a platform. `reload_manifest` reads
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
@@ -84,7 +85,8 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
                                             launchctl=launchctl, uv=uv)
         finally:
             update_record.save(platform, record)
-        return lines + more, failures + failed
+        rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
+        return lines + more + rotated, failures + failed + rotate_failed
 
 
 def reload_services(labels: list[str], manifest: Manifest, platform: Platform, *,
