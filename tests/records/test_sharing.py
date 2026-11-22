@@ -2,11 +2,13 @@
 import fcntl
 import os
 import shutil
+import signal
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
+from agent_platform import __main__ as command
 from agent_platform._common import launchd
 from agent_platform.core import processes
 from agent_platform.core.manifest import load
@@ -313,6 +315,78 @@ def test_share_refuses_another_disk(machine: Machine, monkeypatch: pytest.Monkey
     with pytest.raises(sharing.SharingError, match="on another disk"):
         machine.share()
     assert machine.calls == []
+
+
+@pytest.mark.parametrize("second", ["~/.claude", "~/other/../.claude", "~/alias"])
+def test_share_refuses_one_folder_named_twice(machine: Machine, second: str) -> None:
+    (machine.platform.home / "other").mkdir()
+    (machine.platform.home / "alias").symlink_to(machine.holder.parent)
+    _write(machine.platform.root, {"config/platform/cutover.toml": f'claude_config_dirs = ["~/.claude", "{second}"]\n'})
+    before = _tree(machine.holder)
+
+    with pytest.raises(sharing.SharingError, match="one folder, not two"):
+        machine.share()
+
+    assert _tree(machine.holder) == before and machine.calls == []
+
+
+def test_share_refuses_one_folder_inside_the_other(machine: Machine) -> None:
+    (machine.holder / "nested/projects").mkdir(parents=True)
+    _write(machine.platform.root, {
+        "config/platform/cutover.toml": 'claude_config_dirs = ["~/.claude", "~/.claude/projects/nested"]\n'})
+
+    with pytest.raises(sharing.SharingError, match="one folder, not two"):
+        machine.share()
+
+    assert machine.calls == []
+
+
+@pytest.mark.parametrize("direction", ["share", "unshare"])
+def test_a_run_again_starts_the_client_a_killed_run_left_stopped(machine: Machine, direction: str) -> None:
+    machine.share()
+    if direction == "unshare":
+        machine.unshare()
+    machine.loaded.discard("com.example.client")
+
+    lines = getattr(machine, direction)()
+
+    assert "already" in lines[0] and "com.example.client" in machine.loaded
+
+
+@pytest.mark.parametrize("stop", sharing.STOP_SIGNALS)
+def test_a_signal_while_the_client_is_stopped_does_not_cut_the_change_short(
+        machine: Machine, monkeypatch: pytest.MonkeyPatch, stop: signal.Signals) -> None:
+    def cut_short(number: int, frame: object) -> None:
+        raise AssertionError("the change was cut short")
+
+    real = sharing._backup
+
+    def signalled(*args: object) -> list[Path]:
+        os.kill(os.getpid(), stop)
+        return real(*args)
+
+    monkeypatch.setattr(sharing, "_backup", signalled)
+    earlier = signal.signal(stop, cut_short)
+    try:
+        machine.share()
+        assert signal.getsignal(stop) is cut_short
+    finally:
+        signal.signal(stop, earlier)
+
+    assert machine.linked.is_symlink() and "com.example.client" in machine.loaded
+
+
+def test_the_command_says_a_client_that_does_not_stop_in_one_line(
+        machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def stuck(launchctl: str, label: str, **waits: float) -> None:
+        raise launchd.LaunchdError("still loaded")
+
+    monkeypatch.setattr(launchd, "bootout", stuck)
+    monkeypatch.setattr(processes, "pids_named", lambda name: [])
+
+    status = command._records("share", False, machine.manifest, machine.platform, "launchctl")
+
+    assert status == 1 and "records share stopped: still loaded" in capsys.readouterr().err
 
 
 def test_share_refuses_a_link_to_somewhere_else(machine: Machine) -> None:

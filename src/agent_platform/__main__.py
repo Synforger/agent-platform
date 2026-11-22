@@ -4,10 +4,12 @@ Called by bin/platform. Exit status 0 when the step finished clean, 1 when it fo
 """
 import argparse
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from agent_platform._common import launchd
 from agent_platform.build import build as build_step
 from agent_platform.check import check as check_step
 from agent_platform.cutover import cutover as cutover_step
@@ -107,9 +109,9 @@ def _records(direction: str, is_plan: bool, manifest: Manifest, platform: Platfo
         step = sharing_step.share if is_share else sharing_step.unshare
         for line in step(manifest, platform, launchctl=launchctl):
             print(line)
-    except (sharing_step.SharingError, OSError) as error:
+    except (sharing_step.SharingError, launchd.LaunchdError, subprocess.SubprocessError, OSError) as error:
         print(f"records {direction} stopped: {error}", file=sys.stderr)
-        print("run it again to finish; `platform check` names a change left half done", file=sys.stderr)
+        print("once that is settled, run it again; `platform check` names a change left half done", file=sys.stderr)
         return 1
     return 0
 

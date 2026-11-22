@@ -12,6 +12,7 @@ and a folder that is empty; both folders are cloned before the first change.
 import fcntl
 import os
 import shutil
+import signal
 import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -34,6 +35,10 @@ PROJECTS = "projects"
 BACKUP_PREFIX = ".claude-backup-"
 BACKUP_MODE = 0o700
 COPYING_SUFFIX = ".platform-tmp"
+# macOS's own cp: the only one that clones with -c, whatever comes first on PATH.
+COPY_PROGRAM = "/bin/cp"
+# What a closed terminal, Ctrl-C and a plain kill send.
+STOP_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 class SharingError(RuntimeError):
@@ -94,6 +99,8 @@ def share(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl
         _refuse(preview_share(platform, find_claude=find_claude).refusals)
         holder, linked, record = _share_folders(platform)
         if record.stage == sharing_record.SHARED and linked.is_symlink():
+            # A run killed after its last change left the client stopped.
+            _start_client(_client_plists(manifest, platform), launchctl, waits)
             return [f"already shared: {linked} -> {holder}"]
         with _client_stopped(manifest, platform, launchctl, waits):
             _refuse(_running(find_claude()))
@@ -104,6 +111,11 @@ def unshare(manifest: Manifest, platform: Platform, *, launchctl: str = "launchc
             find_claude: Callable[[], list[int]] = running_claude, waits: launchd.Waits = launchd.Waits()) -> list[str]:
     """Take the link away and give the linked account its records back; return a line per thing done."""
     with _update_lock(platform):
+        record = sharing_record.load_record(platform.root)
+        if record.stage == sharing_record.SEPARATE and record.backups:
+            # A run killed after its last change left the client stopped.
+            _start_client(_client_plists(manifest, platform), launchctl, waits)
+            return ["already separate: the records were given back"]
         _refuse(preview_unshare(platform, find_claude=find_claude).refusals)
         holder, linked, record = _unshare_folders(platform)
         with _client_stopped(manifest, platform, launchctl, waits):
@@ -142,6 +154,7 @@ def _share_folders(platform: Platform) -> tuple[Path, Path, sharing_record.Shari
         if record.stage == sharing_record.SEPARATE:
             raise SharingError(f"linked by hand, with no record to take it back from: {linked}")
     elif linked.is_dir():
+        _refuse_one_folder(holder, linked)
         if linked.lstat().st_dev != holder.lstat().st_dev:
             raise SharingError(f"on another disk: {linked}")
     elif folder_pair.is_there(linked):
@@ -163,7 +176,16 @@ def _unshare_folders(platform: Platform) -> tuple[Path, Path, sharing_record.Sha
         raise SharingError(f"a link to somewhere else: {linked} -> {os.readlink(linked)}")
     if folder_pair.is_there(linked) and not linked.is_symlink() and not linked.is_dir():
         raise SharingError(f"not a folder: {linked}")
+    if folder_pair.is_real_dir(linked):
+        _refuse_one_folder(holder, linked)
     return holder, linked, record
+
+
+def _refuse_one_folder(holder: Path, linked: Path) -> None:
+    """Stop when the two paths lead to one folder or into each other: each file would pass as its own twin."""
+    for inner, outer in ((holder.resolve(), linked), (linked.resolve(), holder)):
+        if any(folder.samefile(outer) for folder in (inner, *inner.parents)):
+            raise SharingError(f"one folder, not two: {linked} and {holder}")
 
 
 def _share_now(platform: Platform, holder: Path, linked: Path, record: sharing_record.SharingRecord) -> list[str]:
@@ -279,7 +301,7 @@ def _backup(platform: Platform, sources: dict[str, Path]) -> list[Path]:
         folder = platform.home / f"{BACKUP_PREFIX}{stamp}{suffix}"
         folder.mkdir(mode=BACKUP_MODE)
         target = folder / PROJECTS
-        done = subprocess.run(["cp", "-c", "-R", "-P", "-p", str(source), str(target)], capture_output=True, text=True)
+        done = subprocess.run([COPY_PROGRAM, "-c", "-R", "-P", "-p", str(source), str(target)], capture_output=True, text=True)
         if done.returncode != 0:
             raise SharingError(f"backup of {source} failed, nothing moved: {done.stderr.strip()[-300:]}")
         if folder_pair.count_files(target) != folder_pair.count_files(source):
@@ -304,26 +326,44 @@ def _update_lock(platform: Platform) -> Iterator[None]:
 @contextmanager
 def _client_stopped(manifest: Manifest, platform: Platform, launchctl: str, waits: launchd.Waits) -> Iterator[None]:
     """Stop the client's resident services, and start the installed ones again however the work ends."""
+    installed = _client_plists(manifest, platform)
+    # Cut short, this would leave the client stopped, and the operator's way in to the tabs with it. The programs
+    # started meanwhile inherit the ignoring.
+    earlier = {number: signal.signal(number, signal.SIG_IGN) for number in STOP_SIGNALS}
+    try:
+        try:
+            for label in installed:
+                launchd.bootout(launchctl, label, wait_s=waits.stop_s, look_s=waits.look_s)
+            yield
+        finally:
+            _start_client(installed, launchctl, waits)
+    finally:
+        for number, handler in earlier.items():
+            signal.signal(number, handler)
+
+
+def _client_plists(manifest: Manifest, platform: Platform) -> dict[str, Path]:
+    """The installed plist of each resident service of the client, by label."""
     installed = {}
     for service in manifest.services:
         plist = platform.in_home(f"Library/LaunchAgents/{service.label}.plist")
         if service.tool == CLIENT_TOOL and service.keep_alive and plist.is_file():
             installed[service.label] = plist
-    try:
-        for label in installed:
-            launchd.bootout(launchctl, label, wait_s=waits.stop_s, look_s=waits.look_s)
-        yield
-    finally:
-        failed = []
-        for label, plist in installed.items():
-            try:
-                if not launchd.is_loaded(launchctl, label):
-                    launchd.bootstrap(launchctl, plist)
-                launchd.wait_until_running(launchctl, label, waits)
-            except launchd.LaunchdError as error:
-                failed.append(f"{label} did not start ({error}): launchctl bootstrap {launchd.domain()} {plist}")
-        if failed:
-            raise SharingError("; ".join(failed))
+    return installed
+
+
+def _start_client(installed: dict[str, Path], launchctl: str, waits: launchd.Waits) -> None:
+    """Start the client's services that are not loaded, and return once each one runs."""
+    failed = []
+    for label, plist in installed.items():
+        try:
+            if not launchd.is_loaded(launchctl, label):
+                launchd.bootstrap(launchctl, plist)
+            launchd.wait_until_running(launchctl, label, waits)
+        except launchd.LaunchdError as error:
+            failed.append(f"{label} did not start ({error}): launchctl bootstrap {launchd.domain()} {plist}")
+    if failed:
+        raise SharingError("; ".join(failed))
 
 
 def _running(pids: list[int]) -> list[str]:
