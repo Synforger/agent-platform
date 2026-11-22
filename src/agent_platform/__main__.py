@@ -102,15 +102,23 @@ def _records(direction: str, is_plan: bool, manifest: Manifest, platform: Platfo
     is_share = direction == "share"
     try:
         if is_plan:
-            preview = (sharing_step.preview_share if is_share else sharing_step.preview_unshare)(platform)
+            preview = (sharing_step.preview_share if is_share else sharing_step.preview_unshare)(manifest, platform)
             for line in preview.lines + [f"stops it: {reason}" for reason in preview.refusals]:
                 print(line)
             return 1 if preview.refusals else 0
+        if os.environ.get(sharing_step.CLIENT_TAB_ENV):
+            print("not starting: this is a terminal of the client, which the change stops; "
+                  "run it from a terminal application", file=sys.stderr)
+            return 1
+        print("checking, then changing with the client stopped: nothing more is printed until it ends, "
+              "and Ctrl-C does not cut a change short", file=sys.stderr, flush=True)
         step = sharing_step.share if is_share else sharing_step.unshare
         for line in step(manifest, platform, launchctl=launchctl):
             print(line)
     except (sharing_step.SharingError, launchd.LaunchdError, subprocess.SubprocessError, OSError) as error:
         print(f"records {direction} stopped: {error}", file=sys.stderr)
+        for problem in sharing_step.problems(platform):
+            print(problem, file=sys.stderr)
         print("once that is settled, run it again; `platform check` names a change left half done", file=sys.stderr)
         return 1
     return 0

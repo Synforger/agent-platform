@@ -11,9 +11,10 @@ import pytest
 from agent_platform import __main__ as command
 from agent_platform._common import launchd
 from agent_platform.core import processes
-from agent_platform.core.manifest import load
+from agent_platform.core.manifest import Manifest, load
 from agent_platform.core.platform import Platform
 from agent_platform.records import sharing
+from agent_platform.records._internal import client_service, sharing_record
 from agent_platform.update.update import LOCK_FILE
 
 SERVICES = """
@@ -40,7 +41,7 @@ class Machine:
     """A made-up machine with two accounts and a launchd that keeps what is loaded."""
 
     platform: Platform
-    manifest: object
+    manifest: Manifest
     holder: Path
     linked: Path
     loaded: set[str]
@@ -353,7 +354,7 @@ def test_a_run_again_starts_the_client_a_killed_run_left_stopped(machine: Machin
     assert "already" in lines[0] and "com.example.client" in machine.loaded
 
 
-@pytest.mark.parametrize("stop", sharing.STOP_SIGNALS)
+@pytest.mark.parametrize("stop", client_service.STOP_SIGNALS)
 def test_a_signal_while_the_client_is_stopped_does_not_cut_the_change_short(
         machine: Machine, monkeypatch: pytest.MonkeyPatch, stop: signal.Signals) -> None:
     def cut_short(number: int, frame: object) -> None:
@@ -383,6 +384,7 @@ def test_the_command_says_a_client_that_does_not_stop_in_one_line(
 
     monkeypatch.setattr(launchd, "bootout", stuck)
     monkeypatch.setattr(processes, "pids_named", lambda name: [])
+    monkeypatch.delenv(sharing.CLIENT_TAB_ENV, raising=False)
 
     status = command._records("share", False, machine.manifest, machine.platform, "launchctl")
 
@@ -422,7 +424,7 @@ def test_share_leaves_a_failed_backup_before_any_move(machine: Machine, monkeypa
 def test_preview_changes_nothing(machine: Machine) -> None:
     before = _tree(machine.platform.home)
 
-    preview = sharing.preview_share(machine.platform, find_claude=lambda: [])
+    preview = sharing.preview_share(machine.manifest, machine.platform, find_claude=lambda: [])
 
     assert preview.refusals == [] and "entries to move" in preview.lines[1]
     assert _tree(machine.platform.home) == before and machine.calls == []
@@ -437,6 +439,181 @@ def test_check_names_a_link_that_no_longer_leads_to_the_records_and_share_mends_
     machine.share()
     assert sharing.problems(machine.platform) == []
     assert (machine.holder / "-body/after.jsonl").read_text() == "written apart\n"
+
+
+@pytest.mark.parametrize("direction", ["share", "unshare"])
+def test_a_record_lost_in_the_move_is_counted_and_left_unfinished(
+        machine: Machine, monkeypatch: pytest.MonkeyPatch, direction: str) -> None:
+    if direction == "unshare":
+        machine.share()
+    real = Path.rename
+
+    def losing(source: Path, target: Path) -> Path:
+        moved = real(source, target)
+        if target.name == "-work-only":
+            (target / "w2.jsonl").unlink()
+        return moved
+
+    monkeypatch.setattr(Path, "rename", losing)
+    with pytest.raises(sharing.SharingError, match=r"files after the move, expected .*\.claude-backup-"):
+        getattr(machine, direction)()
+
+    assert "shared records unfinished" in sharing.problems(machine.platform)[0]
+
+
+def test_share_stops_at_a_backup_that_holds_fewer_files(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _tree(machine.holder), _tree(machine.linked)
+    real = sharing.subprocess.run
+
+    def losing(command_line: list[str], **options: object) -> object:
+        done = real(command_line, **options)
+        (Path(command_line[-1]) / "-body/memory/MEMORY.md").unlink()
+        return done
+
+    monkeypatch.setattr(sharing.subprocess, "run", losing)
+    with pytest.raises(sharing.SharingError, match="another number of files, nothing moved"):
+        machine.share()
+
+    assert (_tree(machine.holder), _tree(machine.linked)) == before
+
+
+def test_unshare_gives_nothing_back_over_what_took_its_place(machine: Machine) -> None:
+    machine.share()
+    machine.linked.unlink()
+    _write(machine.linked, {"-work-only/w2.jsonl": "written apart\n"})
+    machine.calls.clear()
+    before = _tree(machine.holder), _tree(machine.linked)
+
+    with pytest.raises(sharing.SharingError, match="not giving back over it: -work-only"):
+        machine.unshare()
+
+    assert (_tree(machine.holder), _tree(machine.linked)) == before and machine.calls == []
+
+
+def test_share_refuses_other_folders_than_the_records(machine: Machine) -> None:
+    machine.share()
+    _write(machine.platform.root, {"config/platform/cutover.toml": 'claude_config_dirs = ["~/.claude-work", "~/.claude"]\n'})
+    machine.calls.clear()
+
+    with pytest.raises(sharing.SharingError, match="the record names other folders"):
+        machine.share()
+
+    assert machine.calls == []
+
+
+def test_share_takes_no_link_made_by_hand(machine: Machine) -> None:
+    shutil.rmtree(machine.linked)
+    machine.linked.symlink_to(machine.holder)
+
+    with pytest.raises(sharing.SharingError, match="linked by hand"):
+        machine.share()
+
+    assert machine.calls == []
+
+
+def test_unshare_gives_back_the_folders_permissions_and_times(machine: Machine) -> None:
+    for folder in (machine.linked, machine.holder / "-body", machine.linked / "-body"):
+        folder.chmod(0o750)
+    machine.share()
+    os.utime(machine.holder / "-body/empty-both", (1_000_000, 1_000_000))
+
+    machine.unshare()
+
+    assert machine.linked.stat().st_mode & 0o777 == 0o750
+    assert (machine.linked / "-body").stat().st_mode & 0o777 == 0o750
+    assert (machine.linked / "-body/empty-both").stat().st_mtime == 1_000_000
+
+
+def test_share_refuses_one_entry_on_another_disk(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = Path.lstat
+
+    def elsewhere(path: Path) -> os.stat_result:
+        found = real(path)
+        if path != machine.linked / "-work-only":
+            return found
+        values = list(found)
+        values[2] += 1
+        return os.stat_result(values)
+
+    monkeypatch.setattr(Path, "lstat", elsewhere)
+    with pytest.raises(sharing.SharingError, match="on another disk: -work-only"):
+        machine.share()
+
+    assert machine.calls == []
+
+
+@pytest.mark.parametrize("direction", ["share", "unshare"])
+def test_both_directions_refuse_a_client_they_cannot_stop(machine: Machine, direction: str) -> None:
+    if direction == "unshare":
+        machine.share()
+    (machine.platform.home / "Library/LaunchAgents/com.example.client.plist").unlink()
+    machine.calls.clear()
+
+    with pytest.raises(sharing.SharingError, match="no plist to stop and start the client with"):
+        getattr(machine, direction)()
+
+    preview = getattr(sharing, f"preview_{direction}")(machine.manifest, machine.platform, find_claude=lambda: [])
+    assert "no plist" in preview.refusals[0] and machine.calls == []
+
+
+@pytest.mark.parametrize("direction", ["share", "unshare"])
+def test_a_claude_opened_to_mend_a_killed_run_does_not_keep_the_client_stopped(machine: Machine, direction: str) -> None:
+    machine.share()
+    if direction == "unshare":
+        machine.unshare()
+    machine.loaded.discard("com.example.client")
+
+    getattr(machine, direction)((41,))
+
+    assert "com.example.client" in machine.loaded
+
+
+def test_a_refusal_says_how_to_start_a_client_left_stopped(machine: Machine) -> None:
+    machine.loaded.discard("com.example.client")
+
+    with pytest.raises(sharing.SharingError, match="to start it: launchctl bootstrap .*com.example.client.plist"):
+        machine.share((41,))
+
+
+def test_the_command_refuses_a_terminal_of_the_client(
+        machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv(sharing.CLIENT_TAB_ENV, "ses_made_up")
+    monkeypatch.setattr(processes, "pids_named", lambda name: [])
+
+    status = command._records("share", False, machine.manifest, machine.platform, "launchctl")
+
+    assert status == 1 and "a terminal of the client" in capsys.readouterr().err
+    assert machine.calls == [] and not machine.linked.is_symlink()
+
+
+def test_a_failed_command_names_what_it_left_half_done(
+        machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def refused(source: Path, target: Path) -> Path:
+        raise PermissionError("not permitted")
+
+    real = sharing_record.save_record
+
+    def then_fail(root: Path, record: sharing_record.SharingRecord) -> None:
+        real(root, record)
+        monkeypatch.setattr(Path, "rename", refused)
+
+    monkeypatch.delenv(sharing.CLIENT_TAB_ENV, raising=False)
+    monkeypatch.setattr(processes, "pids_named", lambda name: [])
+    monkeypatch.setattr(sharing_record, "save_record", then_fail)
+
+    status = command._records("share", False, machine.manifest, machine.platform, "launchctl")
+
+    assert status == 1 and "shared records unfinished" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text", ['{"stage": "shar', '{"stage": "shared", "from_a_later_version": 1}', "[]"])
+def test_a_record_that_cannot_be_read_is_one_problem_and_stops_a_change(machine: Machine, text: str) -> None:
+    _write(machine.platform.root, {sharing_record.RECORD_FILE: text})
+
+    assert "shared records unknown: cannot read" in sharing.problems(machine.platform)[0]
+    with pytest.raises(sharing.SharingError, match="cannot read"):
+        machine.share()
+    assert machine.calls == []
 
 
 def test_check_says_nothing_on_a_machine_that_shared_nothing(machine: Machine) -> None:
