@@ -14,13 +14,22 @@ from agent_platform.core.platform import Platform
 from agent_platform.update import record, service_reload, update
 
 LABEL = "com.example.tool"
-# A launchd that keeps what it is told in files: `loaded/<label>` while loaded, `leaving/<label>` counting the
-# `print`s that still show a service after its bootout, and `refuse-if` naming a text whose plist it will not load.
+# A launchd that keeps what it is told in files: `loaded/<label>` holds the plist it loaded, `leaving/<label>` counts
+# the `print`s that still show a service after its bootout. Three files name a text in a plist: `refuse-if` one it will
+# not load, `crash-if` one it keeps loaded while the process dies and is started again (as with `keep_alive`), and
+# `stuck-if` one it will not let go of.
 FAKE_LAUNCHCTL = """#!{python}
 import sys
 from pathlib import Path
 
 state = Path({state!r})
+
+
+def named(name, plist):
+    marker = state / name
+    return marker.exists() and marker.read_bytes() in plist.read_bytes()
+
+
 with (state / "calls.log").open("a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 command, label = sys.argv[1], sys.argv[-1].rsplit("/", 1)[-1]
@@ -35,17 +44,17 @@ if command == "print":
             loaded.unlink()
     if not loaded.exists():
         sys.exit(113)
-    print("\\tstate = running\\n\\tpid = 42")
+    pid = len((state / "calls.log").read_text().splitlines()) if named("crash-if", loaded) else 42
+    print(f"\\tstate = running\\n\\tpid = {{pid}}")
 elif command == "bootout":
-    if loaded.exists():
+    if loaded.exists() and not named("stuck-if", loaded):
         leaving.write_text(str(int((state / "lag").read_text())) if (state / "lag").exists() else "0")
 elif command == "bootstrap":
-    refuse = state / "refuse-if"
-    label = Path(sys.argv[-1]).stem
-    loaded = state / "loaded" / label
-    if loaded.exists() or (refuse.exists() and refuse.read_text() in Path(sys.argv[-1]).read_text()):
+    plist = Path(sys.argv[-1])
+    loaded = state / "loaded" / plist.stem
+    if loaded.exists() or named("refuse-if", plist):
         sys.exit(5)
-    loaded.write_text("")
+    loaded.write_bytes(plist.read_bytes())
 sys.exit(0)
 """
 
@@ -82,7 +91,7 @@ class Machine:
         target = self.platform.in_home(f"Library/LaunchAgents/{service.label}.plist")
         target.write_bytes(plistlib.dumps(body, fmt=plistlib.FMT_BINARY if binary else plistlib.FMT_XML))
         if loaded:
-            (self.state / "loaded" / service.label).write_text("")
+            (self.state / "loaded" / service.label).write_bytes(target.read_bytes())
 
     def run(self, service: ServiceEntry | None = None, repo: RepoEntry | None = None) -> tuple[list[str], int]:
         """One reload pass over the services as declared now."""
@@ -93,6 +102,19 @@ class Machine:
         """The launchctl commands received, one word each (`print`, `bootout`, `bootstrap`)."""
         log = self.state / "calls.log"
         return [line.split()[0] for line in log.read_text().splitlines()] if log.exists() else []
+
+    def force(self, service: ServiceEntry | None = None) -> tuple[list[str], int]:
+        """`platform reload` of the service as declared now."""
+        return service_reload.reload_labels([LABEL], self.manifest(service), self.platform, self.record,
+                                            launchctl=str(self.launchctl), uv="uv", waits=self.waits)
+
+    def mark(self, name: str, interval: int) -> None:
+        """Make the fake treat the plist with this `interval` as `name` says (`crash-if`, `stuck-if`)."""
+        (self.state / name).write_text(f"<integer>{interval}</integer>")
+
+    def loaded(self) -> dict:
+        """The plist launchd holds, whatever the file in LaunchAgents says."""
+        return plistlib.loads((self.state / "loaded" / LABEL).read_bytes())
 
     def installed(self) -> dict:
         """The plist in LaunchAgents."""
@@ -195,6 +217,79 @@ def test_a_failed_load_puts_the_old_plist_back_and_stops_trying_after_three_atte
     assert machine.run(declared) == ([], 0)
     assert machine.calls().count("bootout") == bootouts
     assert machine.run(_changed(machine, interval=778))[0] == [f"reload  {LABEL}"]
+
+
+def test_a_new_plist_that_dies_after_loading_leaves_launchd_with_the_old_one(machine: Machine) -> None:
+    machine.mark("crash-if", 777)
+    old = machine.installed()
+    lines, failures = machine.run(_changed(machine, interval=777))
+    assert failures == 1 and lines[0].startswith(f"failed  {LABEL}: start: process")
+    assert "the old plist is back" in lines[0]
+    assert machine.installed() == old
+    assert machine.loaded() == old
+
+
+def test_an_old_plist_that_does_not_run_either_is_said_so(machine: Machine) -> None:
+    machine.install(_changed(machine, interval=700))
+    (machine.state / "crash-if").write_text("<key>Label</key>")
+    lines, failures = machine.run(_changed(machine, interval=777))
+    assert failures == 1 and "the old plist is back, but the service does not run with it" in lines[0]
+    assert machine.loaded()["StartInterval"] == 700
+
+
+def test_a_new_plist_launchd_will_not_let_go_of_is_said_and_reloaded_once_it_can_be(machine: Machine) -> None:
+    machine.waits = launchd.Waits(stop_s=0.3, start_s=0.3, settle_s=0.0, look_s=0.01)
+    machine.mark("crash-if", 777)
+    machine.mark("stuck-if", 777)
+    old = machine.installed()
+    declared = _changed(machine, interval=777)
+    lines, _ = machine.run(declared)
+    assert "the old plist could not be put back" in lines[0]
+    assert machine.installed() == old and machine.loaded()["StartInterval"] == 777
+    lines, _ = machine.run(declared)
+    assert "bootout: still loaded" in lines[0] and "the old plist could not be put back" in lines[0]
+    (machine.state / "stuck-if").unlink()
+    assert machine.run() == ([f"reload  {LABEL}"], 0)
+    assert machine.loaded() == old
+    assert machine.record[LABEL]["state"] == service_reload.RELOADED
+
+
+def test_a_load_that_is_owed_outlives_a_busy_tool(machine: Machine, tmp_path: Path) -> None:
+    busy = tmp_path / "busy"
+    machine.waits = launchd.Waits(stop_s=0.3, start_s=0.3, settle_s=0.0, look_s=0.01)
+    machine.mark("crash-if", 777)
+    machine.mark("stuck-if", 777)
+    old = machine.installed()
+    hold = ("test", "-e", str(busy))
+    machine.run(_changed(machine, interval=777, hold_restart=hold))
+    (machine.state / "stuck-if").unlink()
+    busy.touch()
+    same_as_file = _changed(machine, hold_restart=hold)
+    assert machine.run(same_as_file)[0][0].startswith(f"held    {LABEL}")
+    busy.unlink()
+    assert machine.run(same_as_file) == ([f"reload  {LABEL}"], 0)
+    assert machine.loaded() == old
+
+
+def test_a_service_taken_out_by_a_failed_reload_is_still_loaded_after_a_busy_run(machine: Machine, tmp_path: Path) -> None:
+    busy = tmp_path / "busy"
+    busy.touch()
+    (machine.state / "loaded" / LABEL).unlink()
+    machine.record[LABEL] = {"state": service_reload.FAILED, "since": "2026-11-01T00:00:00+09:00"}
+    declared = _changed(machine, hold_restart=("test", "-e", str(busy)))
+    assert machine.run(declared)[0][0].startswith(f"held    {LABEL}")
+    busy.unlink()
+    assert machine.run(declared) == ([f"reload  {LABEL}"], 0)
+    assert machine.loaded() == machine.installed()
+
+
+def test_a_forced_reload_after_a_failure_loads_again_though_the_file_matches_the_declaration(machine: Machine) -> None:
+    machine.mark("crash-if", 777)
+    machine.run(_changed(machine, interval=777))
+    bootouts = machine.calls().count("bootout")
+    assert machine.force() == ([f"reload  {LABEL}"], 0)
+    assert machine.calls().count("bootout") == bootouts + 1
+    assert machine.force() == ([f"same    {LABEL}: the installed plist is what the declaration makes"], 0)
 
 
 def test_a_service_that_never_leaves_launchd_keeps_its_old_plist_and_is_not_loaded_twice(machine: Machine) -> None:
