@@ -53,7 +53,10 @@ def update_notes(manifest: Manifest, platform: Platform) -> list[str]:
     paths = {repo.name: repo.path for repo in manifest.repos}
     stopped = [f"service stopped on purpose: {service.label} ({service.stopped}; do not load it)"
                for service in manifest.services if service.stopped]
-    return stopped + update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
+    # update records the freeze of an auto-updated repository; the others' are only in the declaration.
+    frozen = [f"repo frozen: {repo.path} ({repo.freeze}; do not move it)"
+              for repo in manifest.repos if repo.freeze and not repo.auto_update]
+    return stopped + frozen + update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
 
 
 def drift_lines(manifest: Manifest, platform: Platform) -> list[str]:
@@ -89,6 +92,9 @@ def _repos(manifest: Manifest, platform: Platform) -> list[str]:
         target = platform.repo_dir(repo)
         if not (target / ".git").exists():
             problems.append(f"repo missing: {repo.path}")
+            continue
+        if repo.freeze:
+            # This machine leaves it where it is on purpose, which may be off its branch: update_notes says why.
             continue
         branch = _git(target, "rev-parse", "--abbrev-ref", "HEAD")
         if branch != repo.branch:
