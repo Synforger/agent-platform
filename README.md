@@ -45,6 +45,7 @@ bin/platform cutover            # switch this machine over to the built platform
 bin/platform rollback           # undo every switch-over step done so far
 bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, reload the services whose plist changed, and cut logs past 5 MB
 bin/platform reload <label>...  # reload services now, such as one whose program name changed
+bin/platform records share      # make two accounts' conversation records one folder (unshare takes it back, --plan only prints)
 ```
 
 `build` writes only under the platform root. The home is left as it is until a switch-over installs what is staged.
@@ -94,6 +95,22 @@ replaces = "com.claudepwa.backend"
 ```
 
 A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
+
+## One record folder for two accounts
+
+A machine with two Claude Code accounts (two entries in `claude_config_dirs`) can keep one folder of conversation records, so a conversation opens under the same id on either account. The first entry's `projects` holds the records and the second's becomes a link to it. Credentials and settings stay apart. The change moves every conversation, so run it from a terminal application outside every session, and not from a terminal of the client, which it stops:
+
+```sh
+bin/platform records share --plan    # what would move and what stops it; it changes nothing, and runs while sessions do
+bin/platform records share
+bin/platform records unshare         # takes the link away and gives the second account its records back
+```
+
+Both directions refuse, before they stop anything, while a Claude Code runs (an ancestor of the command counts) or an update runs. `share` also refuses a name that both accounts have with other content, and folders on different disks. They stop the client's resident service while the folders change and start it again however the change ends.
+
+Before the first move each folder is cloned to `~/.claude-backup-<time>/projects/` and, for the second account, `~/.claude-backup-<time>-<its folder>/projects/`. Nothing removes these copies: the command prints them, and a person removes them once the result is seen. A run that stopped is finished by running it again, or undone by the other direction. `platform check` names a change left half done and a link that no longer leads to the records.
+
+`unshare` gives back the entries that came from the second account, with what was written into them since. Records begun after the sharing outside those entries stay with the first account, because a record does not say which account wrote it.
 
 ## Permissions
 

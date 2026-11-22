@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_platform._common import launchd
-from agent_platform.core import claude_code
+from agent_platform.core import claude_code, processes
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
 
@@ -90,8 +90,7 @@ def blockers(manifest: Manifest, platform: Platform, *, process_names: tuple[str
     """
     problems = []
     for name in process_names:
-        done = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True)
-        running = [pid for pid in done.stdout.split() if int(pid) not in allowed_pids]
+        running = [str(pid) for pid in processes.pids_named(name) if pid not in allowed_pids]
         if running:
             problems.append(f"{name} is running (pid {' '.join(running)}): end every session first")
     if not (platform.staged_dir() / "links.json").is_file():

@@ -14,6 +14,7 @@ from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
 from agent_platform.cutover import cutover
+from agent_platform.records import sharing
 from agent_platform.update import record as update_record
 from agent_platform.update import service_reload
 
@@ -38,6 +39,7 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _updates(manifest, platform)
     problems += _restart_on(manifest)
     problems += _tool_checks(manifest, platform)
+    problems += sharing.problems(platform)
     return problems
 
 
