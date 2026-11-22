@@ -78,6 +78,13 @@ class ServiceEntry:
     # A command that exits 0 while the service is busy: a restart or a reload of its plist then waits for a later run.
     # Unset, the repository's own `hold_restart` (the repository named by `tool`) applies.
     hold_restart: tuple[str, ...] = ()
+    # A reason: this machine keeps the service out of launchd on purpose. Nothing here loads or restarts it, and check
+    # says the reason instead of naming it as down.
+    stopped: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.stopped is not None and not self.stopped.strip():
+            raise ValueError(f"service {self.label}: stopped needs a reason, so that `platform check` can say why it is down")
 
 
 @dataclass(frozen=True)

@@ -107,6 +107,11 @@ def reload_services(labels: list[str], manifest: Manifest, platform: Platform, *
             update_record.save(platform, record)
 
 
+def restartable(repo: RepoEntry, services: tuple[ServiceEntry, ...]) -> list[ServiceEntry]:
+    """The repository's resident services that a change restarts: not one that is stopped on purpose."""
+    return [service for service in services if service.tool == repo.name and service.keep_alive and not service.stopped]
+
+
 def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict], *, launchctl: str, uv: str,
                   gh: str) -> tuple[list[str], int]:
     """Update each auto-updated repository in turn; `repos` is the record's `repos` part and is updated in place."""
@@ -181,7 +186,7 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
     _fetch(checkout, repo.branch)
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
-    services = [service for service in manifest.services if service.tool == repo.name and service.keep_alive]
+    services = restartable(repo, manifest.services)
     labels = [service.label for service in services]
     lines = []
     applied = _applied_base(checkout, entry["applied"], head)
