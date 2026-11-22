@@ -89,7 +89,7 @@ def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Plat
     failed_before = earlier.get("state") == FAILED
     # The installed file then says nothing about what runs: a failed reload left the service not loaded, or could not
     # put the old plist back into launchd. Such a service is loaded again even when the file matches the declaration.
-    owes_load = bool(earlier.get(OWES_LOAD)) or (failed_before and not loaded)
+    owes_load = not service.stopped and (bool(earlier.get(OWES_LOAD)) or (failed_before and not loaded))
     difference = service_plan.compare(installed, desired)
     if difference == service_plan.SAME and not owes_load and not (force and failed_before):
         if earlier.get("state") != RELOADED:
