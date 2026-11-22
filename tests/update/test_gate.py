@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from agent_platform.core.manifest import load
+from agent_platform.core.platform import Platform
 from agent_platform.update import update
 from agent_platform.update._internal import ci_state, gate
 from conftest import git
@@ -223,3 +224,23 @@ def test_check_runs_are_read_as_one_answer() -> None:
                                        ("file:///tmp/x.git", None)])
 def test_the_repository_is_named_from_its_clone_url(url: str, name: str | None) -> None:
     assert ci_state.slug(url) == name
+
+
+def test_a_failed_check_names_the_test_that_failed_though_stderr_has_words_of_its_own(tmp_path) -> None:
+    passed = "".join(f"echo 'ok {number} a test that passes'; " for number in range(2, 60))
+    script = f"echo 'not ok 1 installs the hook'; {passed}echo 'kill: (21875) - No such process' >&2; exit 1"
+    platform = Platform(root=tmp_path, home=tmp_path)
+    # In a file, so that what is looked for is not in the command's own words, which the answer repeats.
+    (tmp_path / "check.sh").write_text(script)
+    said = gate.run(("sh", "check.sh"), tmp_path, platform, timeout_s=60)
+    assert "not ok 1 installs the hook" in said
+    assert "No such process" in said
+    log = (tmp_path / gate.FAILURE_LOG).read_text()
+    assert "ok 59 a test that passes" in log and "No such process" in log
+
+
+def test_a_check_that_fails_without_naming_a_test_shows_the_end_of_both_streams(tmp_path) -> None:
+    platform = Platform(root=tmp_path, home=tmp_path)
+    (tmp_path / "check.sh").write_text("echo the last word; echo a warning >&2; exit 3")
+    said = gate.run(("sh", "check.sh"), tmp_path, platform, timeout_s=60)
+    assert "exited 3" in said and "the last word" in said and "a warning" in said
