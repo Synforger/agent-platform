@@ -59,6 +59,15 @@ def test_earlier_pieces_move_up_and_the_one_past_the_kept_count_is_dropped(tmp_p
     assert not log_rotation.piece(log, 4).exists()
 
 
+@pytest.mark.parametrize("mode", [0o600, 0o640])
+def test_the_first_piece_has_the_permissions_of_its_log(tmp_path: Path, mode: int) -> None:
+    log = tmp_path / "serve.err"
+    log.write_bytes(b"x" * 100)
+    log.chmod(mode)
+    assert log_rotation.rotate(log, max_bytes=100, kept_pieces=3)
+    assert log_rotation.piece(log, 1).stat().st_mode & 0o777 == mode
+
+
 def test_the_logs_are_read_from_the_installed_plist_once_each(tmp_path: Path) -> None:
     plist = tmp_path / "job.plist"
     plist.write_bytes(plistlib.dumps({"Label": LABEL, "StandardOutPath": "/x/serve.log", "StandardErrorPath": "/x/serve.log"}))
