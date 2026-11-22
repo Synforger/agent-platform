@@ -4,6 +4,7 @@ Called by update.py. It starts `gh`, `git` and the commands a repository declare
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,6 +15,12 @@ from agent_platform.update._internal import ci_state
 VERIFY_DIR = "cache/platform/verify"
 # How much of a failed command's output is kept for the record and `platform check`.
 OUTPUT_TAIL = 500
+# How a test runner names a test that failed (bats and TAP, pytest, go test). These lines go first, since the end of
+# the output often holds only what passed after it.
+FAILED_TEST_LINE = re.compile(r"^(?:not ok |FAILED |--- FAIL)")
+FAILED_TESTS_SHOWN = 5
+# The whole output of the last command that failed, replaced by the next failure.
+FAILURE_LOG = "state/platform/logs/last-failed-check.log"
 # How long each may take before it counts as failed. A command that hangs would keep the update's lock, and every
 # repository's update would stop behind it until someone killed it.
 GH_TIMEOUT_S = 60
@@ -103,4 +110,19 @@ def run(command: tuple[str, ...], cwd: Path, platform: Platform, *, timeout_s: f
         return f"{shown}: still running after {timeout_s:g} s, stopped"
     if done.returncode == 0:
         return None
-    return f"{shown} exited {done.returncode}: {(done.stderr or done.stdout).strip()[-OUTPUT_TAIL:]}"
+    _keep_output(platform, shown, done)
+    named = [line for line in (done.stdout + "\n" + done.stderr).splitlines() if FAILED_TEST_LINE.match(line)]
+    ends = [stream.strip()[-OUTPUT_TAIL:] for stream in (done.stdout, done.stderr) if stream.strip()]
+    return f"{shown} exited {done.returncode}: " + "\n".join(named[:FAILED_TESTS_SHOWN] + ends)
+
+
+def _keep_output(platform: Platform, shown: str, done: subprocess.CompletedProcess) -> None:
+    """Keep a failed command's whole output. Not being able to write it does not change the answer."""
+    path = platform.root / FAILURE_LOG
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{shown} exited {done.returncode}\n--- stdout\n{done.stdout}\n--- stderr\n{done.stderr}",
+                        encoding="utf-8")
+    except OSError:
+        # The caller already reports the failure; the log only helps to read it.
+        pass
