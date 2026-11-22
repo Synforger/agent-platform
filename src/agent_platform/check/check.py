@@ -38,6 +38,7 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _entry_points(manifest, platform)
     problems += _updates(manifest, platform)
     problems += _restart_on(manifest)
+    problems += _hand_edits(manifest, platform)
     problems += _tool_checks(manifest, platform)
     problems += sharing.problems(platform)
     return problems
@@ -256,6 +257,13 @@ def _updates(manifest: Manifest, platform: Platform) -> list[str]:
     failing, and a head that is red or does not work on this machine."""
     paths = {repo.name: repo.path for repo in manifest.repos}
     return update_lines.problems(update_record.load(platform), paths, datetime.now().astimezone())
+
+
+def _hand_edits(manifest: Manifest, platform: Platform) -> list[str]:
+    """Installed plists changed by hand since they last were what the declaration makes, named before a reload drops it."""
+    services = update_record.load(platform).get("services", {})
+    return [f"service plist changed by hand: {label} (a reload drops that change; put it in the declaration)"
+            for label in service_reload.hand_edited(manifest, platform, services)]
 
 
 def _entry_points(manifest: Manifest, platform: Platform) -> list[str]:

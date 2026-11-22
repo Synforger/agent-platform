@@ -25,6 +25,11 @@ RELOADED = "reloaded"
 FAILED = "failed"
 # The record's key for a service whose installed plist still has to be loaded; kept while it waits or is held.
 OWES_LOAD = "owes_load"
+# The record's key for the contents the installed plist had when it last was what the declaration makes: an installed
+# plist that is neither that nor the declaration's was changed by hand, and a reload drops the change.
+ALIGNED = "aligned"
+# The record's key for a held or waiting reload whose line already said that it would drop a change made by hand.
+DROPS_HAND_EDIT = "drops_hand_edit"
 # A reload that fails is tried again on the next runs, since the cause may have been the moment. After this many
 # failures for the same plist it waits for the declaration to change: every attempt takes the service down.
 RELOAD_ATTEMPTS_ALLOWED = 3
@@ -67,6 +72,22 @@ def reload_labels(labels: list[str], manifest: Manifest, platform: Platform, sta
     return lines, failures
 
 
+def hand_edited(manifest: Manifest, platform: Platform, state: dict[str, dict]) -> list[str]:
+    """The labels whose installed plist holds a change made by hand, which the next reload drops.
+
+    Read by `platform check` between the runs, so it compares with the staged plist and makes none.
+    """
+    labels = []
+    for service in manifest.services:
+        installed = platform.in_home(f"Library/LaunchAgents/{service.label}.plist")
+        staged = platform.staged_dir() / "launchd" / f"{service.label}.plist"
+        if installed.is_file() and staged.is_file() and service_plan.drops_hand_edit(
+                _parse(installed.read_bytes()), _parse(staged.read_bytes()),
+                state.get(service.label, {}).get(ALIGNED, "")):
+            labels.append(service.label)
+    return labels
+
+
 def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Platform, state: dict[str, dict], *,
                        launchctl: str, uv: str, waits: launchd.Waits, force: bool) -> tuple[list[str], int]:
     """One service: make its plist, compare it with the installed one, and reload, leave or record the result."""
@@ -92,32 +113,47 @@ def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Plat
     owes_load = bool(earlier.get(OWES_LOAD)) or (failed_before and not loaded)
     difference = service_plan.compare(installed, desired)
     if difference == service_plan.SAME and not owes_load and not (force and failed_before):
-        if earlier.get("state") != RELOADED:
-            state.pop(label, None)
+        kept = earlier if earlier.get("state") == RELOADED else {}
+        state[label] = {**kept, ALIGNED: service_plan.content_key(desired)}
         return [], 0
     if (earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
             and earlier.get("attempts", 0) >= RELOAD_ATTEMPTS_ALLOWED and not force):
         return [], 0
+    aligned = earlier.get(ALIGNED, "")
+    drops_edit = service_plan.drops_hand_edit(installed, desired, aligned)
+    carried = {ALIGNED: aligned} if aligned else {}
     if not force:
-        left = _left_for_later(service, manifest, platform, difference, installed, desired, earlier, digest, now)
+        left = _left_for_later(service, manifest, platform, difference, installed, desired, earlier, digest, now,
+                               drops_edit=drops_edit)
         if left is not None:
             entry, line = left
-            state[label] = {**entry, OWES_LOAD: True} if owes_load else entry
+            if owes_load:
+                entry[OWES_LOAD] = True
+            if drops_edit:
+                entry[DROPS_HAND_EDIT] = True
+            state[label] = {**entry, **carried}
             return ([line] if line else []), 0
     entry, line, failed = _reload(service, installed_path, desired_bytes, installed_bytes, digest, earlier, now,
                                   loaded=loaded, owes_load=owes_load, launchctl=launchctl, waits=waits)
-    state[label] = entry
+    if not failed:
+        carried = {ALIGNED: service_plan.content_key(desired)}
+        if drops_edit:
+            line += " (dropped a change made by hand to the installed plist)"
+    state[label] = {**entry, **carried}
     return [line], failed
 
 
 def _left_for_later(service: ServiceEntry, manifest: Manifest, platform: Platform, difference: str,
                     installed: dict | None, desired: dict, earlier: dict, digest: str,
-                    now: str) -> tuple[dict, str] | None:
+                    now: str, *, drops_edit: bool) -> tuple[dict, str] | None:
     """The record entry and line for a service that update must not reload itself; None when it may.
 
-    The line is empty when the service was already left for the same reason, so a long wait is said once.
+    The line is empty when the service was already left for the same reason, so a long wait is said once. A change
+    made by hand since then, which the reload would drop, is said again.
     """
     label = service.label
+    edit_is_news = drops_edit and not earlier.get(DROPS_HAND_EDIT)
+    warning = "; it drops a change made by hand to the installed plist: put it in the declaration" if drops_edit else ""
     reason = _needs_a_person(service, difference)
     if reason is not None:
         entry = {"state": WAITING, "reason": reason, "from": service_plan.program_name(installed),
@@ -126,12 +162,14 @@ def _left_for_later(service: ServiceEntry, manifest: Manifest, platform: Platfor
         entry["since"] = earlier["since"] if already else now
         what = (f"program name {entry['from'] or 'unknown'} -> {entry['to']}" if reason == "name"
                 else "it is the job that runs update itself")
-        return entry, "" if already else f"waiting {label}: {what}; needs `platform reload {label}` in front of the Mac"
+        line = f"waiting {label}: {what}; needs `platform reload {label}` in front of the Mac{warning}"
+        return entry, line if edit_is_news or not already else ""
     hold = steps.hold_for(service, manifest)
     if hold and busy.is_busy(hold, _hold_directory(service, manifest, platform)):
         already = earlier.get("state") == HELD
         entry = {"state": HELD, "desired_sha": digest, "since": earlier["since"] if already else now}
-        return entry, "" if already else f"held    {label}: reload waits while `{' '.join(hold)}` says busy"
+        line = f"held    {label}: reload waits while `{' '.join(hold)}` says busy{warning}"
+        return entry, line if edit_is_news or not already else ""
     return None
 
 
