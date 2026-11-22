@@ -50,7 +50,7 @@ def installed_logs(plist_path: Path) -> list[Path]:
 def rotate(log: Path, *, max_bytes: int, kept_pieces: int) -> bool:
     """Cut `log` when it is `max_bytes` or more: shift the earlier pieces up, copy it to `<log>.1`, empty it.
 
-    Returns whether it was cut. The piece past `kept_pieces` is dropped.
+    Returns whether it was cut. The piece past `kept_pieces` is dropped, and the new piece has the log's permissions.
     """
     if not log.is_file() or log.stat().st_size < max_bytes:
         return False
@@ -58,7 +58,11 @@ def rotate(log: Path, *, max_bytes: int, kept_pieces: int) -> bool:
         older = piece(log, number)
         if older.exists():
             older.replace(piece(log, number + 1))
-    shutil.copyfile(log, piece(log, 1))
+    first = piece(log, 1)
+    # Made private before anything is written to it: a log closed to other users may not lie open while it is copied.
+    first.touch(mode=0o600)
+    shutil.copyfile(log, first)
+    shutil.copymode(log, first)
     os.truncate(log, 0)
     return True
 
