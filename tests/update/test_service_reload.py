@@ -9,6 +9,7 @@ import pytest
 
 from agent_platform._common import launchd
 from agent_platform.build import build
+from agent_platform.check import check
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry, load
 from agent_platform.core.platform import Platform
 from agent_platform.update import record, service_reload, update
@@ -144,7 +145,7 @@ def test_a_plist_with_the_same_content_is_left_alone_whatever_its_file_format(ma
     machine.install(machine.service, binary=True)
     assert machine.run() == ([], 0)
     assert set(machine.calls()) <= {"print"}
-    assert machine.record == {}
+    assert "state" not in machine.record[LABEL]
 
 
 def test_a_changed_plist_is_reloaded_after_launchd_has_let_go_of_the_old_one(machine: Machine) -> None:
@@ -177,7 +178,7 @@ def test_a_service_goes_back_to_normal_once_a_person_has_reloaded_it(machine: Ma
     machine.run(declared)
     machine.install(declared)
     assert machine.run(declared) == ([], 0)
-    assert machine.record == {}
+    assert "state" not in machine.record[LABEL]
 
 
 def test_a_busy_service_is_left_until_its_hold_command_stops_saying_so(machine: Machine, tmp_path: Path) -> None:
@@ -388,6 +389,85 @@ def test_the_days_a_service_has_waited_come_from_the_first_run_that_saw_it(machi
     machine.record[LABEL]["since"] = started.isoformat(timespec="seconds")
     machine.run(declared)
     assert machine.record[LABEL]["since"] == started.isoformat(timespec="seconds")
+
+
+def _edit_by_hand(machine: Machine) -> None:
+    """Write a key into the installed plist, as someone editing the file would."""
+    body = machine.installed()
+    body["EnvironmentVariables"] = {**body.get("EnvironmentVariables", {}), "MARK": "1"}
+    machine.platform.in_home(f"Library/LaunchAgents/{LABEL}.plist").write_bytes(plistlib.dumps(body))
+
+
+def _check_sees(machine: Machine, service: ServiceEntry | None = None) -> list[str]:
+    """What `platform check` says about hand edits, from the record as the last run left it."""
+    record.save(machine.platform, {"repos": {}, "services": machine.record})
+    return check._hand_edits(machine.manifest(service), machine.platform)
+
+
+def test_check_names_a_hand_edit_before_the_next_run_drops_it(machine: Machine) -> None:
+    machine.run()
+    assert _check_sees(machine) == []
+    _edit_by_hand(machine)
+    [problem] = _check_sees(machine)
+    assert problem.startswith(f"service plist changed by hand: {LABEL} (a reload drops that change")
+
+
+def test_a_held_reload_says_it_would_drop_a_hand_edit_once(machine: Machine, tmp_path: Path) -> None:
+    busy = tmp_path / "busy"
+    busy.touch()
+    declared = _changed(machine, hold_restart=("test", "-e", str(busy)))
+    machine.run(declared)
+    _edit_by_hand(machine)
+    [line], _ = machine.run(declared)
+    assert line.startswith(f"held    {LABEL}") and "drops a change made by hand" in line
+    assert machine.run(declared) == ([], 0)
+    assert _check_sees(machine, declared)
+
+
+def test_a_hand_edit_made_while_already_held_is_still_said(machine: Machine, tmp_path: Path) -> None:
+    busy = tmp_path / "busy"
+    busy.touch()
+    machine.run()
+    declared = _changed(machine, interval=600, hold_restart=("test", "-e", str(busy)))
+    [line], _ = machine.run(declared)
+    assert "by hand" not in line and _check_sees(machine, declared) == []
+    _edit_by_hand(machine)
+    [line], _ = machine.run(declared)
+    assert "drops a change made by hand" in line
+
+
+def test_a_waiting_reload_says_it_would_drop_a_hand_edit(machine: Machine) -> None:
+    machine.run()
+    _edit_by_hand(machine)
+    [line], _ = machine.run(_changed(machine, launcher=False))
+    assert line.startswith(f"waiting {LABEL}") and "drops a change made by hand" in line
+
+
+def test_a_reload_that_dropped_a_hand_edit_says_so_and_reloads_as_before(machine: Machine) -> None:
+    machine.run()
+    _edit_by_hand(machine)
+    [line], failures = machine.run()
+    assert failures == 0 and line.startswith(f"reload  {LABEL}") and "dropped a change made by hand" in line
+    assert "MARK" not in machine.installed().get("EnvironmentVariables", {})
+    assert _check_sees(machine) == []
+
+
+def test_a_hand_edit_put_back_by_a_failed_reload_is_still_named(machine: Machine) -> None:
+    machine.run()
+    _edit_by_hand(machine)
+    (machine.state / "refuse-if").write_text("<integer>777</integer>")
+    declared = _changed(machine, interval=777)
+    assert machine.run(declared)[1] == 1
+    assert _check_sees(machine, declared)
+
+
+def test_a_declaration_that_took_in_the_hand_edit_or_a_fresh_install_is_not_named(machine: Machine) -> None:
+    machine.run()
+    declared = _changed(machine, interval=600)
+    machine.install(declared)
+    assert _check_sees(machine, declared) == []
+    assert machine.run(declared) == ([], 0)
+    assert _check_sees(machine, declared) == []
 
 
 def test_a_service_stopped_on_purpose_is_never_loaded_by_a_reload(machine: Machine) -> None:
