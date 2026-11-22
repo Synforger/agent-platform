@@ -1,18 +1,21 @@
-"""The `platform` command: read the arguments and call build, check, cutover, rollback or update.
+"""The `platform` command: read the arguments and call build, check, cutover, rollback, update or records.
 
 Called by bin/platform. Exit status 0 when the step finished clean, 1 when it found or hit a problem.
 """
 import argparse
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from agent_platform._common import launchd
 from agent_platform.build import build as build_step
 from agent_platform.check import check as check_step
 from agent_platform.cutover import cutover as cutover_step
 from agent_platform.update import update as update_step
-from agent_platform.core.manifest import load
+from agent_platform.records import sharing as sharing_step
+from agent_platform.core.manifest import Manifest, load
 from agent_platform.core.platform import Platform
 
 MANIFEST_DIR = Path(__file__).resolve().parents[2]
@@ -38,6 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("update", help="bring each auto-updated checkout to its branch's head, with what the change needs")
     reload_parser = commands.add_parser("reload", help="reload services now, such as one whose program name changed (run it in front of the Mac)")
     reload_parser.add_argument("labels", nargs="+", help="the services' labels, as `platform check` names them")
+    records_parser = commands.add_parser(
+        "records", help="make two accounts' conversation records one folder, or take that back (run it outside every session)")
+    records_parser.add_argument("direction", choices=("share", "unshare"))
+    records_parser.add_argument("--plan", action="store_true", help="print what it would do and what stops it, and exit")
     args = parser.parse_args(argv)
 
     home = Path(args.home).expanduser() if args.home else Path.home()
@@ -67,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
         return _report(lambda: cutover_step.cutover(manifest, platform, launchctl=launchctl), "cutover")
     if args.command == "rollback":
         return _report(lambda: cutover_step.rollback(platform, launchctl=launchctl), "rollback")
+    if args.command == "records":
+        return _records(args.direction, args.plan, manifest, platform, launchctl)
     if args.command in ("update", "reload"):
         if args.command == "update":
             lines, failures = update_step.update(
@@ -86,6 +95,33 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     print("check: clean" if not problems else f"check: {len(problems)} problem(s)")
     return 0 if not problems else 1
+
+
+def _records(direction: str, is_plan: bool, manifest: Manifest, platform: Platform, launchctl: str) -> int:
+    """Share the records or take that back, or print what that would do; return the exit status."""
+    is_share = direction == "share"
+    try:
+        if is_plan:
+            preview = (sharing_step.preview_share if is_share else sharing_step.preview_unshare)(manifest, platform)
+            for line in preview.lines + [f"stops it: {reason}" for reason in preview.refusals]:
+                print(line)
+            return 1 if preview.refusals else 0
+        if os.environ.get(sharing_step.CLIENT_TAB_ENV):
+            print("not starting: this is a terminal of the client, which the change stops; "
+                  "run it from a terminal application", file=sys.stderr)
+            return 1
+        print("checking, then changing with the client stopped: nothing more is printed until it ends, "
+              "and Ctrl-C does not cut a change short", file=sys.stderr, flush=True)
+        step = sharing_step.share if is_share else sharing_step.unshare
+        for line in step(manifest, platform, launchctl=launchctl):
+            print(line)
+    except (sharing_step.SharingError, launchd.LaunchdError, subprocess.SubprocessError, OSError) as error:
+        print(f"records {direction} stopped: {error}", file=sys.stderr)
+        for problem in sharing_step.problems(platform):
+            print(problem, file=sys.stderr)
+        print("once that is settled, run it again; `platform check` names a change left half done", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _report(run, name: str) -> int:
