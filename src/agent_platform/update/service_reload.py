@@ -23,6 +23,8 @@ WAITING = "waiting"
 HELD = "held"
 RELOADED = "reloaded"
 FAILED = "failed"
+# The record's key for a service whose installed plist still has to be loaded; kept while it waits or is held.
+OWES_LOAD = "owes_load"
 # A reload that fails is tried again on the next runs, since the cause may have been the moment. After this many
 # failures for the same plist it waits for the declaration to change: every attempt takes the service down.
 RELOAD_ATTEMPTS_ALLOWED = 3
@@ -84,10 +86,12 @@ def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Plat
     earlier = state.get(label, {})
     loaded = launchd.is_loaded(launchctl, label)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
-    # A reload that failed after taking the service out leaves it not loaded; the same plist then still has to be loaded.
-    owes_load = earlier.get("state") == FAILED and not loaded
+    failed_before = earlier.get("state") == FAILED
+    # The installed file then says nothing about what runs: a failed reload left the service not loaded, or could not
+    # put the old plist back into launchd. Such a service is loaded again even when the file matches the declaration.
+    owes_load = bool(earlier.get(OWES_LOAD)) or (failed_before and not loaded)
     difference = service_plan.compare(installed, desired)
-    if difference == service_plan.SAME and not owes_load:
+    if difference == service_plan.SAME and not owes_load and not (force and failed_before):
         if earlier.get("state") != RELOADED:
             state.pop(label, None)
         return [], 0
@@ -98,7 +102,7 @@ def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Plat
         left = _left_for_later(service, manifest, platform, difference, installed, desired, earlier, digest, now)
         if left is not None:
             entry, line = left
-            state[label] = entry
+            state[label] = {**entry, OWES_LOAD: True} if owes_load else entry
             return ([line] if line else []), 0
     entry, line, failed = _reload(service, installed_path, desired_bytes, installed_bytes, digest, earlier, now,
                                   loaded=loaded, owes_load=owes_load, launchctl=launchctl, waits=waits)
@@ -172,25 +176,41 @@ def _reload(service: ServiceEntry, installed_path: Path, desired_bytes: bytes, i
             elif not launchd.is_loaded(launchctl, label):
                 raise launchd.LaunchdError("not loaded after bootstrap")
     except (launchd.LaunchdError, OSError) as error:
-        message = f"{step}: {error}{_put_back(installed_path, installed_bytes, label, load_it, launchctl)}"
+        # A keep_alive service that dies stays loaded, so from bootstrap on what launchd holds may be the new plist.
+        new_may_be_loaded = owes_load or step in ("bootstrap", "start")
+        note, is_back = _put_back(service, installed_path, installed_bytes, load_it=load_it,
+                                  new_may_be_loaded=new_may_be_loaded, launchctl=launchctl, waits=waits)
+        message = f"{step}: {error}{note}"
         same = earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
         entry = {"state": FAILED, "error": message, "desired_sha": digest,
                  "attempts": earlier.get("attempts", 0) + 1 if same else 1,
                  "since": earlier["since"] if same else now}
+        if not is_back:
+            entry[OWES_LOAD] = True
         return entry, f"failed  {label}: {message}", 1
     suffix = "" if load_it else " (not loaded, left as it was)"
     return {"state": RELOADED, "at": now}, f"reload  {label}{suffix}", 0
 
 
-def _put_back(installed_path: Path, installed_bytes: bytes, label: str, load_it: bool, launchctl: str) -> str:
-    """Write the old plist back and load it if the service is not loaded; return what to add to the failure message."""
+def _put_back(service: ServiceEntry, installed_path: Path, installed_bytes: bytes, *, load_it: bool,
+              new_may_be_loaded: bool, launchctl: str, waits: launchd.Waits) -> tuple[str, bool]:
+    """Make the old plist the file and what launchd holds; return what to add to the failure message and whether it is."""
+    label = service.label
     try:
         _replace(installed_path, installed_bytes)
-        if load_it and not launchd.is_loaded(launchctl, label):
-            launchd.bootstrap(launchctl, installed_path)
+        if load_it:
+            if new_may_be_loaded:
+                launchd.bootout(launchctl, label, wait_s=waits.stop_s, look_s=waits.look_s)
+            if not launchd.is_loaded(launchctl, label):
+                launchd.bootstrap(launchctl, installed_path)
     except (launchd.LaunchdError, OSError) as error:
-        return f" (and the old plist could not be put back: {error})"
-    return " (the old plist is back)"
+        return f" (and the old plist could not be put back: {error})", False
+    if load_it and service.keep_alive:
+        try:
+            launchd.wait_until_running(launchctl, label, waits)
+        except launchd.LaunchdError as error:
+            return f" (the old plist is back, but the service does not run with it: {error})", True
+    return " (the old plist is back)", True
 
 
 def _replace(path: Path, content: bytes) -> None:
