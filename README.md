@@ -140,6 +140,10 @@ label = "com.example.client"
 process_type = "Interactive"
 ```
 
+## Stopped on purpose
+
+A service declared with `stopped = "reason"` stays declared while this machine keeps it out of launchd. `platform check` prints the reason as a line to read instead of `service not loaded`, and names it as a problem if it is loaded, such as after a login (launchd loads what is in `~/Library/LaunchAgents/` then). `update`, `reload` and `cutover` do not load or restart it. Writing the field does not take a running service out: do that with `launchctl bootout`. To end the stop, remove the line and load the service with `launchctl bootstrap`.
+
 ## Keeping every machine up to date
 
 A change merged on GitHub reaches a machine's running copy only once that machine's checkout pulls it, builds it and restarts what runs it. `platform update` does that for every repository marked `auto_update` in `repos.toml`, and the `com.synforger.platform-update` service runs it every 10 minutes on each machine, so no machine is left on an older version because nobody carried the change there.

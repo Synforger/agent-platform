@@ -10,6 +10,7 @@ from agent_platform.build import build
 from agent_platform.check import check
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
+from agent_platform.cutover import cutover
 from agent_platform.update import record as update_record
 
 PERSON = """
@@ -238,3 +239,41 @@ def test_a_service_declared_after_the_cutover_and_never_installed_is_named(
     installed.parent.mkdir(parents=True, exist_ok=True)
     installed.write_text("")
     assert check._services(manifest, platform, str(fake)) == []
+
+
+def _stopped(manifest, label: str):
+    """The manifest with one service declared stopped."""
+    services = tuple(dataclasses.replace(service, stopped="waiting for the fix") if service.label == label else service
+                     for service in manifest.services)
+    return dataclasses.replace(manifest, services=services)
+
+
+def test_a_service_stopped_on_purpose_is_a_note_and_not_a_problem(switched: tuple[object, Platform, Path]) -> None:
+    manifest, platform, fake = switched
+    (fake.parent / "shown/com.example.tool").unlink()
+    stopped = _stopped(manifest, "com.example.tool")
+    assert check._services(stopped, platform, str(fake)) == []
+    assert "service stopped on purpose: com.example.tool (waiting for the fix; do not load it)" in check.update_notes(
+        stopped, platform)
+
+
+def test_a_service_stopped_on_purpose_that_came_back_is_a_problem(switched: tuple[object, Platform, Path]) -> None:
+    manifest, platform, fake = switched
+    [problem] = check._services(_stopped(manifest, "com.example.tool"), platform, str(fake))
+    assert problem.startswith("service loaded though declared stopped: com.example.tool (waiting for the fix; ")
+    assert "launchctl bootout" in problem
+
+
+def test_a_cutover_does_not_start_a_service_stopped_on_purpose(switched: tuple[object, Platform, Path]) -> None:
+    manifest, platform, _ = switched
+    ids = [step.id for step in cutover.plan(_stopped(manifest, "com.example.tool"), platform)]
+    assert "stop:com.example.tool" in ids and "start:com.example.tool" not in ids
+
+
+def test_a_stop_without_a_reason_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "layout.toml").write_text('folders = []\nroles = []\nenvs = "envs"\n')
+    (tmp_path / "services.toml").write_text('[[service]]\nlabel = "com.example.a"\ntool = "a"\n'
+                                            'working_directory = "{root}"\nprogram = ["true"]\nlogs = "{root}/a"\n'
+                                            'keep_alive = true\nstopped = " "\n')
+    with pytest.raises(ValueError, match="stopped needs a reason"):
+        load(tmp_path)

@@ -51,7 +51,9 @@ def update_notes(manifest: Manifest, platform: Platform) -> list[str]:
     Like the drift lines these are to read, not problems: they do not change the exit status.
     """
     paths = {repo.name: repo.path for repo in manifest.repos}
-    return update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
+    stopped = [f"service stopped on purpose: {service.label} ({service.stopped}; do not load it)"
+               for service in manifest.services if service.stopped]
+    return stopped + update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
 
 
 def drift_lines(manifest: Manifest, platform: Platform) -> list[str]:
@@ -174,6 +176,12 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
                if entry.get("state") == service_reload.WAITING}
     problems = []
     for service in manifest.services:
+        if service.stopped:
+            if launchd.is_loaded(launchctl, service.label):
+                problems.append(f"service loaded though declared stopped: {service.label} ({service.stopped}; "
+                                f"take it out with `launchctl bootout {launchd.domain()}/{service.label}`, or remove "
+                                f"`stopped` from its declaration if the stop is over)")
+            continue
         if f"start:{service.label}" not in done:
             if switched and not platform.in_home(f"Library/LaunchAgents/{service.label}.plist").is_file():
                 problems.append(f"service declared but never installed: {service.label} "

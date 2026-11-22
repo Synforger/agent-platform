@@ -76,7 +76,8 @@ def plan(manifest: Manifest, platform: Platform) -> list[Step]:
             "to": str(platform.in_home(f"Library/LaunchAgents/{label}.plist"))}))
     for run in person.get("run", []):
         steps.append(Step(f"run:{run['name']}", "run", run))
-    steps += [Step(f"start:{label}", "start", {"label": label}) for label in labels]
+    steps += [Step(f"start:{service.label}", "start", {"label": service.label}) for service in manifest.services
+              if not service.stopped]
     return steps
 
 

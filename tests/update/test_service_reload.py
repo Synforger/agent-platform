@@ -468,3 +468,17 @@ def test_a_declaration_that_took_in_the_hand_edit_or_a_fresh_install_is_not_name
     assert _check_sees(machine, declared) == []
     assert machine.run(declared) == ([], 0)
     assert _check_sees(machine, declared) == []
+
+
+def test_a_service_stopped_on_purpose_is_never_loaded_by_a_reload(machine: Machine) -> None:
+    (machine.state / "loaded" / LABEL).unlink()
+    machine.record[LABEL] = {"state": service_reload.FAILED, "since": "2026-11-01T00:00:00+09:00"}
+    stopped = _changed(machine, interval=600, stopped="waiting for the fix")
+    assert machine.run(stopped) == ([f"reload  {LABEL} (not loaded, left as it was)"], 0)
+    assert machine.force(stopped)[1] == 0
+    assert "bootstrap" not in machine.calls()
+
+
+def test_update_restarts_the_other_services_of_a_tool_and_not_the_one_stopped_on_purpose(machine: Machine) -> None:
+    stopped = _changed(machine, label="com.example.relay", stopped="waiting for the fix")
+    assert update.restartable(machine.repo, (machine.service, stopped)) == [machine.service]
