@@ -186,7 +186,7 @@ The guard is updated this way: its head is taken when the whole suite is green o
 
 Nothing here may hang the update, which holds one lock for every repository: a fetch has 120 s, `gh` 60 s, each `verify` command 600 s, `activate` 300 s and a hold command 30 s. A fetch past its time is a failed fetch of the connection kind, a check or an activation past its time has failed, and a hold command past its time says busy.
 
-What was held back, and why, is in `update.json` under `held_back`. `platform check` prints a head that is red or does not work on this machine as a problem, and a head still waiting for its Actions or a frozen repository as a line to read.
+What was held back, and why, is in `update.json` under `held_back`. A check that failed is said with the tests it named as failed and the end of both its outputs; the whole output of the last one is in `state/platform/logs/last-failed-check.log`. `platform check` prints a head that is red or does not work on this machine as a problem, and a head still waiting for its Actions or a frozen repository as a line to read.
 
 ### Resident services' plists
 
