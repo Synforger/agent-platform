@@ -13,7 +13,6 @@ head is taken: GitHub's Actions green on it (`require_ci`), commands that pass i
 and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
 still with `freeze`. What was held back, and why, is in the record.
 """
-import fcntl
 import shutil
 import subprocess
 from datetime import datetime
@@ -24,11 +23,10 @@ from agent_platform._common import launchd
 from agent_platform.build.build import BuildError, prepare_repo, sync_env
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
-from agent_platform.update import log_rotation, record as update_record, service_reload
+from agent_platform.update import lock as update_lock, log_rotation, record as update_record, service_reload
 from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, steps
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
 
-LOCK_FILE = "state/platform/update.lock"
 # A restarted service must be seen running within this time, and still running as the same process SETTLE_S
 # later: a backend that fails on its first request or a missing file exits within seconds of starting.
 START_WAIT_S = 30.0
@@ -70,41 +68,36 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
     given is used.
     """
-    lock_path = platform.root / LOCK_FILE
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return ["skip    another update is running"], 0
-        record = update_record.load(platform)
-        uv = shutil.which("uv") or "uv"
-        try:
-            lines, failures = _update_repos(manifest, platform, record["repos"], launchctl=launchctl, uv=uv, gh=gh)
-            more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
-                                            launchctl=launchctl, uv=uv)
-        finally:
-            update_record.save(platform, record)
-        rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
-        return lines + more + rotated, failures + failed + rotate_failed
+    try:
+        with update_lock.hold(platform):
+            record = update_record.load(platform)
+            uv = shutil.which("uv") or "uv"
+            try:
+                lines, failures = _update_repos(manifest, platform, record["repos"], launchctl=launchctl, uv=uv, gh=gh)
+                more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
+                                                launchctl=launchctl, uv=uv)
+            finally:
+                update_record.save(platform, record)
+            rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
+            return lines + more + rotated, failures + failed + rotate_failed
+    except update_lock.UpdateRunningError:
+        return ["skip    another update is running"], 0
 
 
 def reload_services(labels: list[str], manifest: Manifest, platform: Platform, *,
                     launchctl: str = "launchctl") -> tuple[list[str], int]:
     """Reload or install the named services now (`platform reload`), whatever `update` would have left to a person."""
-    lock_path = platform.root / LOCK_FILE
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return ["failed  another update is running; run it again in a minute"], 1
-        record = update_record.load(platform)
-        try:
-            return service_reload.reload_labels(labels, manifest, platform, record["services"], launchctl=launchctl,
-                                                uv=shutil.which("uv") or "uv", waits=_waits())
-        finally:
-            update_record.save(platform, record)
+    try:
+        with update_lock.hold(platform):
+            record = update_record.load(platform)
+            try:
+                return service_reload.reload_labels(labels, manifest, platform, record["services"],
+                                                    launchctl=launchctl, uv=shutil.which("uv") or "uv",
+                                                    waits=_waits())
+            finally:
+                update_record.save(platform, record)
+    except update_lock.UpdateRunningError:
+        return ["failed  another update is running; run it again in a minute"], 1
 
 
 def restartable(repo: RepoEntry, services: tuple[ServiceEntry, ...]) -> list[ServiceEntry]:

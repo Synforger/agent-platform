@@ -9,7 +9,6 @@ Each direction works from what is on the disk plus the record, so a run that sto
 again, or undone by running the other direction. Nothing is removed except a file whose identical twin stays
 and a folder that is empty; both folders are cloned before the first change.
 """
-import fcntl
 import os
 import shutil
 import subprocess
@@ -25,7 +24,7 @@ from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
 from agent_platform.cutover import cutover
 from agent_platform.records._internal import client_service, folder_pair, sharing_record
-from agent_platform.update.update import LOCK_FILE
+from agent_platform.update import lock as update_lock
 
 # Set in every terminal of the client, whose process the change would take away.
 CLIENT_TAB_ENV = "PWA_SID"
@@ -338,14 +337,11 @@ def _backup(platform: Platform, sources: dict[str, Path]) -> list[Path]:
 @contextmanager
 def _update_lock(platform: Platform) -> Iterator[None]:
     """Hold the update's lock, so no update restarts the client in the middle."""
-    path = platform.root / LOCK_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise SharingError("platform update is running: run this again when it has finished") from error
-        yield
+    try:
+        with update_lock.hold(platform):
+            yield
+    except update_lock.UpdateRunningError as error:
+        raise SharingError("platform update is running: run this again when it has finished") from error
 
 
 def _running(pids: list[int]) -> list[str]:

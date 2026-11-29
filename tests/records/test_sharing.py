@@ -15,7 +15,7 @@ from agent_platform.core.manifest import Manifest, load
 from agent_platform.core.platform import Platform
 from agent_platform.records import sharing
 from agent_platform.records._internal import client_service, sharing_record
-from agent_platform.update.update import LOCK_FILE
+from agent_platform.update.lock import LOCK_FILE
 
 SERVICES = """
 [[service]]
