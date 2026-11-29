@@ -34,6 +34,7 @@ template = "personal-template"
 env = true
 prepare = ["task", "build"]
 auto_update = true
+require_ci = true
 restart_on = ["backend/", "pyproject.toml", "uv.lock"]
 # The tests live under backend/ but the running backend never loads them; a restart drops every open screen.
 restart_ignore = ["backend/tests/"]
@@ -69,6 +70,7 @@ branch = "develop"
 template = "personal-template"
 env = true
 auto_update = true
+require_ci = true
 restart_on = ["src/", "preview/", "pyproject.toml", "uv.lock"]
 
 [[repo]]
@@ -78,6 +80,7 @@ path = "tools/agent-template"
 branch = "develop"
 template = "personal-template"
 auto_update = true
+require_ci = true
 
 [[repo]]
 name = "personal-template"
@@ -85,6 +88,7 @@ url = "git@github.com:Synforger/personal-template.git"
 path = "tools/personal-template"
 branch = "develop"
 auto_update = true
+require_ci = true
 
 [[repo]]
 name = "claude-code-statusline"
@@ -93,10 +97,13 @@ path = "tools/claude-code-statusline"
 branch = "develop"
 template = "personal-template"
 auto_update = true
+require_ci = true
 
 [[repo]]
 name = "manifest"
 url = "git@github.com:Synforger/agent-platform.git"
 path = "manifest"
 branch = "main"
+# No require_ci: the workflow does not run while this repository is private, so no head would ever count as green
+# and the update would stop taking it.
 auto_update = true

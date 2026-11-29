@@ -23,7 +23,7 @@ This repository holds the list of what goes into that folder and the `platform` 
 - Python 3.11 or newer as `python3` on `PATH` (the Python that comes with macOS is older), also on the `PATH` of a launchd service: `/opt/homebrew/bin` or `/usr/local/bin`.
 - `git` and [uv](https://docs.astral.sh/uv/).
 - [Task](https://taskfile.dev/), Node.js and [pnpm](https://pnpm.io/), which `platform build` uses to build the client's screen.
-- For `platform update` to take new versions of the guard: the [GitHub CLI](https://cli.github.com/) signed in, and [bats](https://github.com/bats-core/bats-core).
+- For `platform update` to take new versions of the tools marked `require_ci` in `repos.toml`: the [GitHub CLI](https://cli.github.com/) signed in. The guard also needs [bats](https://github.com/bats-core/bats-core).
 
 Each tool the platform holds has requirements of its own; read its README.
 
