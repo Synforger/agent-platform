@@ -21,12 +21,15 @@ from agent_platform.core.manifest import Manifest, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.cutover import cutover
 from agent_platform.update._internal import busy, service_plan, steps
+from agent_platform.update.record import INSTALLED
 
 WAITING = "waiting"
 HELD = "held"
 RELOADED = "reloaded"
-INSTALLED = "installed"
 FAILED = "failed"
+# What a failed attempt was, kept in its record: the first plist put in, or a plist replaced.
+INSTALL_ACTION = "install"
+RELOAD_ACTION = "reload"
 # The record's key for a service whose installed plist still has to be loaded; kept while it waits or is held.
 OWES_LOAD = "owes_load"
 # The record's key for the contents the installed plist had when it last was what the declaration makes: an installed
@@ -201,11 +204,11 @@ def _install(service: ServiceEntry, installed_path: Path, desired_bytes: bytes, 
         may_be_loaded = step in ("bootstrap", "start") and not was_loaded
         note = _remove_install(label, installed_path, may_be_loaded=may_be_loaded, launchctl=launchctl, waits=waits)
         message = f"{step}: {error}{note}"
-        state[label] = _failed_entry(message, digest, earlier, now)
+        state[label] = _failed_entry(INSTALL_ACTION, message, digest, earlier, now)
         return [f"failed  {label}: {message}"], 1
     state[label] = {"state": INSTALLED, "at": now,
                     ALIGNED: service_plan.content_key(plistlib.loads(desired_bytes))}
-    return [f"install  {label}"], 0
+    return [f"install {label}"], 0
 
 
 def _remove_install(label: str, installed_path: Path, *, may_be_loaded: bool, launchctl: str,
@@ -297,7 +300,7 @@ def _reload(service: ServiceEntry, installed_path: Path, desired_bytes: bytes, i
         note, is_back = _put_back(service, installed_path, installed_bytes, load_it=load_it,
                                   new_may_be_loaded=new_may_be_loaded, launchctl=launchctl, waits=waits)
         message = f"{step}: {error}{note}"
-        entry = _failed_entry(message, digest, earlier, now)
+        entry = _failed_entry(RELOAD_ACTION, message, digest, earlier, now)
         if not is_back:
             entry[OWES_LOAD] = True
         return entry, f"failed  {label}: {message}", 1
@@ -340,10 +343,10 @@ def _is_given_up(earlier: dict, digest: str) -> bool:
             and earlier.get("attempts", 0) >= RELOAD_ATTEMPTS_ALLOWED)
 
 
-def _failed_entry(message: str, digest: str, earlier: dict, now: str) -> dict:
+def _failed_entry(action: str, message: str, digest: str, earlier: dict, now: str) -> dict:
     """The record of a failed attempt, counted and dated from the first failure of the same plist."""
     same = earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
-    return {"state": FAILED, "error": message, "desired_sha": digest,
+    return {"state": FAILED, "action": action, "error": message, "desired_sha": digest,
             "attempts": earlier.get("attempts", 0) + 1 if same else 1,
             "since": earlier["since"] if same else now}
 

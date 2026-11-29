@@ -5,7 +5,7 @@ Called by check.py; it reads no file and runs nothing, so the tests call it dire
 from datetime import datetime
 
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
-from agent_platform.update.service_reload import FAILED, HELD, WAITING
+from agent_platform.update.service_reload import FAILED, HELD, RELOAD_ACTION, WAITING
 
 # Held back for a reason that needs someone (the head is red, or does not work on this machine) and for one that is
 # only a wait or a choice. The values are update.py's HELD_* (the record's `held_back.why`).
@@ -13,7 +13,8 @@ _HELD_PROBLEMS = ("ci-red", "verify-failed", "activate-failed")
 
 
 def problems(record: dict, repo_paths: dict[str, str], now: datetime) -> list[str]:
-    """What needs someone: services waiting for a person or failed to reload, and fetches failing run after run."""
+    """What needs someone: services waiting for a person or failed to install or reload, and fetches failing run
+    after run."""
     lines = []
     for label, entry in record.get("services", {}).items():
         since = _since(entry, now)
@@ -21,7 +22,8 @@ def problems(record: dict, repo_paths: dict[str, str], now: datetime) -> list[st
             lines.append(f"service reload waiting for a person: {label} ({since}; {_why_waiting(entry)}; "
                          f"run `platform reload {label}` in front of the Mac)")
         elif entry.get("state") == FAILED:
-            lines.append(f"service reload failed: {label} ({entry.get('attempts', 1)} attempts, {since}: "
+            lines.append(f"service {entry.get('action', RELOAD_ACTION)} failed: {label} "
+                         f"({entry.get('attempts', 1)} attempts, {since}: "
                          f"{entry.get('error', 'no reason recorded')})")
     for name, entry in record.get("repos", {}).items():
         path = repo_paths.get(name, name)

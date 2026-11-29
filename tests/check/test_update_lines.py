@@ -30,6 +30,16 @@ def test_the_job_that_runs_update_is_named_as_such_and_a_first_day_wait_says_tod
     assert "(today, since 2026-11-16; it is the job that runs update itself;" in line
 
 
+def test_a_failed_install_is_named_apart_from_a_failed_reload() -> None:
+    services = {"com.example.a": {"state": "failed", "action": "install", "attempts": 2, "error": "bootstrap: exited 5",
+                                  "since": _ago(0)},
+                "com.example.b": {"state": "failed", "action": "reload", "attempts": 1, "error": "start: died",
+                                  "since": _ago(0)}}
+    assert update_lines.problems({"services": services}, {}, NOW) == [
+        "service install failed: com.example.a (2 attempts, today, since 2026-11-16: bootstrap: exited 5)",
+        "service reload failed: com.example.b (1 attempts, today, since 2026-11-16: start: died)"]
+
+
 def test_a_failed_reload_is_a_problem_and_a_held_one_is_only_a_note() -> None:
     services = {"com.example.a": {"state": "failed", "attempts": 3, "error": "bootstrap: exited 5", "since": _ago(1)},
                 "com.example.b": {"state": "held", "since": _ago(2)},

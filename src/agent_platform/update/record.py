@@ -1,7 +1,7 @@
 """What `platform update` keeps in state/platform/update.json: per repository what it still owes, per service what happened to its plist.
 
-Written by update.py and read by `platform check`, so both see one shape. An older file that holds only the
-repositories is read as the `repos` part.
+Written by update.py and by `platform rollback`, which takes services out, and read by `platform check`, so all see
+one shape. An older file that holds only the repositories is read as the `repos` part.
 """
 import json
 
@@ -11,6 +11,8 @@ RECORD_FILE = "state/platform/update.json"
 # Another job fetching the same checkout at the same moment (such as a build of the iPhone app from a worktree)
 # can make one fetch fail on a ref lock. Count a fetch as failed only when it fails this many runs in a row.
 FETCH_FAILURES_ALLOWED = 3
+# A service's state after its first plist was put in and loaded. It is here since the cutover's rollback reads it too.
+INSTALLED = "installed"
 
 
 def load(platform: Platform) -> dict:

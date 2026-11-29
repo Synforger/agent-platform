@@ -235,9 +235,45 @@ def test_a_service_declared_after_the_cutover_and_never_installed_is_named(
         "service declared but never installed: com.example.added "
         "(`platform reload com.example.added` in front of the Mac installs and starts it)"]
 
-    installed = platform.in_home("Library/LaunchAgents/com.example.added.plist")
+    _install(platform, "com.example.added")
+    (platform.home.parent / "shown/com.example.added").write_text(RUNNING)
+    assert check._services(manifest, platform, str(fake)) == []
+
+
+def _install(platform: Platform, label: str) -> None:
+    """Put a plist for the label into LaunchAgents."""
+    installed = platform.in_home(f"Library/LaunchAgents/{label}.plist")
     installed.parent.mkdir(parents=True, exist_ok=True)
     installed.write_text("")
+
+
+@pytest.mark.parametrize(("shown", "problem"), [
+    (None, "service not loaded: com.example.added"),
+    (_launchd("spawn scheduled", 7, "1"), "service not running: com.example.added "
+     "(state spawn scheduled, last exit 1; see {root}/state/tool/logs/serve.err)"),
+    (_launchd("running", 7, "1"), "service keeps restarting: com.example.added "
+     "(7 starts, last exit 1; see {root}/state/tool/logs/serve.err)"),
+])
+def test_a_service_installed_outside_the_cutover_that_is_down_is_named(
+        switched: tuple[object, Platform, Path], shown: str | None, problem: str) -> None:
+    manifest, platform, fake = switched
+    added = dataclasses.replace(manifest.services[0], label="com.example.added")
+    manifest = dataclasses.replace(manifest, services=manifest.services + (added,))
+    _install(platform, "com.example.added")
+    if shown is not None:
+        (platform.home.parent / "shown/com.example.added").write_text(shown)
+
+    assert check._services(manifest, platform, str(fake)) == [problem.format(root=platform.root)]
+    (platform.home.parent / "shown/com.example.added").unlink(missing_ok=True)
+    assert check._services(_stopped(manifest, "com.example.added"), platform, str(fake)) == []
+
+
+def test_an_installed_service_is_not_looked_at_before_a_switch_over(switched: tuple[object, Platform, Path]) -> None:
+    manifest, platform, fake = switched
+    (platform.root / "state/platform/cutover.json").write_text("[]")
+    _install(platform, "com.example.tool")
+    (fake.parent / "shown/com.example.tool").unlink()
+
     assert check._services(manifest, platform, str(fake)) == []
 
 

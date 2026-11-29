@@ -1,4 +1,5 @@
 """Switch a made-up home over to a made-up platform, back again, and resume a cutover that stopped."""
+import dataclasses
 import json
 import os
 import sys
@@ -10,6 +11,7 @@ from agent_platform.build import build
 from agent_platform.cutover import cutover
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
+from agent_platform.update import record as update_record
 
 from conftest import git
 
@@ -172,7 +174,7 @@ def test_cutover_switches_everything_and_rollback_restores_the_home(switched: tu
     calls = (home.parent / "launchctl.log").read_text().splitlines()
     assert calls[0].startswith("bootout") and calls[-1].startswith("bootstrap")
 
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert _snapshot(home) == before
     assert not (platform.root / "agents/body").exists()
@@ -193,7 +195,7 @@ def test_a_moved_checkout_keeps_what_claude_code_knew_about_it(switched: tuple[P
     assert projects[str(home / "body")]["hasTrustDialogAccepted"] is True
     assert str(platform.root / "elsewhere") not in projects
 
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert sorted(_claude_projects(home)) == sorted([str(home / "body"), str(home / "body/projects/x"), "/elsewhere"])
 
@@ -208,7 +210,7 @@ def test_a_checkout_trusted_through_a_folder_above_it_is_trusted_where_it_moves(
 
     assert _claude_projects(home)[str(new)] == {"hasTrustDialogAccepted": True}
 
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert _claude_projects(home) == {str(home): {"hasTrustDialogAccepted": True}}
 
@@ -224,7 +226,7 @@ def test_an_entry_already_at_the_new_path_is_kept_and_only_its_trust_is_set_and_
 
     assert _claude_projects(home)[str(new)] == {"hasTrustDialogAccepted": True, "lastSessionId": "s1"}
 
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert _claude_projects(home)[str(new)] == {"hasTrustDialogAccepted": False, "lastSessionId": "s1"}
 
@@ -329,7 +331,7 @@ def test_a_replaced_service_is_stopped_first_and_its_plist_comes_back_on_rollbac
     assert not any("com.example.tool" in call for call in calls)
     assert b"com.example.old" in (agents / "com.example.old.plist").read_bytes()
 
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert (agents / "com.example.old.plist").read_text() == "before the platform\n"
 
@@ -352,7 +354,7 @@ def test_a_stopping_service_is_waited_for_before_its_label_starts_again(replaced
 
     assert (loaded / "com.example.old").read_text() == "running"
 
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert (loaded / "com.example.old").read_text() == "running"
 
@@ -374,11 +376,75 @@ def test_a_rollback_that_cannot_start_a_service_again_stops_and_resumes(replaced
     (loaded / "refuse").write_text("")
 
     with pytest.raises(cutover.CutoverError, match="bootstrap com.example.old: exited 5"):
-        cutover.rollback(platform, launchctl=str(fake))
+        cutover.rollback(manifest, platform, launchctl=str(fake))
     assert not (loaded / "com.example.old").exists()
 
     (loaded / "refuse").unlink()
-    cutover.rollback(platform, launchctl=str(fake))
+    cutover.rollback(manifest, platform, launchctl=str(fake))
 
     assert (loaded / "com.example.old").read_text() == "running"
     assert (platform.home / "Library/LaunchAgents/com.example.old.plist").read_text() == "before the platform\n"
+
+
+def _install_outside_the_steps(manifest, platform: Platform, label: str) -> tuple[object, Path]:
+    """Declare one more service and put its plist in as `update` does; return the new manifest and the plist."""
+    added = dataclasses.replace(manifest.services[0], label=label)
+    manifest = dataclasses.replace(manifest, services=manifest.services + (added,))
+    installed = platform.in_home(f"Library/LaunchAgents/{label}.plist")
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.write_bytes(build.stage_service(added, manifest, platform, "uv").read_bytes())
+    (platform.home.parent / "launchd" / label).write_text("running")
+    return manifest, installed
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_rollback_takes_out_a_service_installed_after_the_cutover(
+        switched: tuple[Platform, object, Path], recorded: bool) -> None:
+    platform, manifest, fake = switched
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+    manifest, installed = _install_outside_the_steps(manifest, platform, "com.example.added")
+    if recorded:
+        update_record.save(platform, {"repos": {}, "services": {"com.example.added": {"state": "installed"}}})
+
+    lines = cutover.rollback(manifest, platform, launchctl=str(fake))
+
+    assert lines[-1] == "undone  install:com.example.added"
+    assert [line for line in lines if "install:" in line] == lines[-1:]
+    assert not installed.exists() and not (platform.home.parent / "launchd/com.example.added").exists()
+    assert update_record.load(platform)["services"] == {}
+
+
+def test_rollback_takes_out_an_installed_service_that_is_no_longer_declared(
+        switched: tuple[Platform, object, Path]) -> None:
+    platform, manifest, fake = switched
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+    _, installed = _install_outside_the_steps(manifest, platform, "com.example.added")
+    gone = platform.home.parent / "launchd/com.example.gone"
+    gone.write_text("running")
+    update_record.save(platform, {"repos": {}, "services": {"com.example.added": {"state": "installed"},
+                                                            "com.example.gone": {"state": "installed"}}})
+
+    lines = cutover.rollback(manifest, platform, launchctl=str(fake))
+
+    assert lines[-2:] == ["undone  install:com.example.added", "undone  install:com.example.gone"]
+    assert not installed.exists() and not gone.exists()
+    assert update_record.load(platform)["services"] == {}
+
+
+def test_a_resumed_rollback_leaves_the_plist_from_before_the_platform(replaced: tuple[Platform, object]) -> None:
+    platform, manifest = replaced
+    fake = _fake_launchctl(platform.home, loaded=("com.example.old",))
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+    manifest, installed = _install_outside_the_steps(manifest, platform, "com.example.added")
+    (platform.home.parent / "launchd/refuse").write_text("")
+    with pytest.raises(cutover.CutoverError, match="bootstrap com.example.old: exited 5"):
+        cutover.rollback(manifest, platform, launchctl=str(fake))
+    assert installed.is_file()
+    (platform.home.parent / "launchd/refuse").unlink()
+
+    # The steps left to undo no longer include the plist that was put back, which is not this platform's to remove.
+    lines = cutover.rollback(manifest, platform, launchctl=str(fake))
+
+    assert lines[-1] == "undone  install:com.example.added"
+    assert (platform.home / "Library/LaunchAgents/com.example.old.plist").read_text() == "before the platform\n"
+    assert not installed.exists()

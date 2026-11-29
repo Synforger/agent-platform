@@ -37,9 +37,11 @@ def main(argv: list[str] | None = None) -> int:
     cutover_parser.add_argument("--plan", action="store_true", help="print the steps and exit")
     cutover_parser.add_argument("--allow-pid", type=int, action="append", default=[],
                                 help="a Claude Code process that may keep running (the session driving the cutover)")
-    commands.add_parser("rollback", help="undo every cutover step done so far, newest first (resumes if stopped)")
+    commands.add_parser("rollback", help="undo every cutover step done so far, newest first, and take out the services "
+                                         "installed since (resumes if stopped)")
     commands.add_parser("update", help="bring each auto-updated checkout to its branch's head, with what the change needs")
-    reload_parser = commands.add_parser("reload", help="reload services now, such as one whose program name changed (run it in front of the Mac)")
+    reload_parser = commands.add_parser("reload", help="reload services now, such as one whose program name changed, or "
+                                                       "install one that is not installed (run it in front of the Mac)")
     reload_parser.add_argument("labels", nargs="+", help="the services' labels, as `platform check` names them")
     records_parser = commands.add_parser(
         "records", help="make two accounts' conversation records one folder, or take that back (run it outside every session)")
@@ -73,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return _report(lambda: cutover_step.cutover(manifest, platform, launchctl=launchctl), "cutover")
     if args.command == "rollback":
-        return _report(lambda: cutover_step.rollback(platform, launchctl=launchctl), "rollback")
+        return _report(lambda: cutover_step.rollback(manifest, platform, launchctl=launchctl), "rollback")
     if args.command == "records":
         return _records(args.direction, args.plan, manifest, platform, launchctl)
     if args.command in ("update", "reload"):

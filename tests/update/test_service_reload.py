@@ -230,6 +230,7 @@ def test_a_failed_load_puts_the_old_plist_back_and_stops_trying_after_three_atte
         lines, failures = machine.run(declared)
         assert failures == 1 and lines[0].startswith(f"failed  {LABEL}: bootstrap: exited 5")
         assert "the old plist is back" in lines[0]
+        assert machine.record[LABEL]["action"] == service_reload.RELOAD_ACTION
         assert machine.record[LABEL]["attempts"] == attempt
         assert machine.installed() == old and (machine.state / "loaded" / LABEL).exists()
     bootouts = machine.calls().count("bootout")
@@ -510,7 +511,7 @@ def test_update_installs_and_starts_a_service_that_has_no_plist(machine: Machine
     # A busy tool does not hold back a first start: there is no run to cut short.
     declared = _changed(machine, hold_restart=("true",), **fields)
     lines, failures = update.update(machine.manifest(declared), machine.platform, launchctl=str(machine.launchctl))
-    assert (lines, failures) == ([f"install  {LABEL}"], 0)
+    assert (lines, failures) == ([f"install {LABEL}"], 0)
     assert machine.loaded() == machine.installed()
     assert machine.installed().get("StartInterval") == fields.get("interval")
     assert "bootout" not in machine.calls()
@@ -547,12 +548,13 @@ def test_a_refused_install_leaves_no_plist_and_stops_trying_after_three_attempts
         assert failures == 1 and lines[0].startswith(f"failed  {LABEL}: bootstrap: exited 5")
         assert "nothing is left installed" in lines[0]
         assert machine.record[LABEL]["state"] == service_reload.FAILED
+        assert machine.record[LABEL]["action"] == service_reload.INSTALL_ACTION
         assert machine.record[LABEL]["attempts"] == attempt
         assert not machine.plist_path().exists()
     assert machine.run(declared) == ([], 0)
     assert machine.calls().count("bootstrap") == service_reload.RELOAD_ATTEMPTS_ALLOWED
     assert machine.record[LABEL]["state"] == service_reload.FAILED
-    assert machine.run(_changed(machine, interval=778)) == ([f"install  {LABEL}"], 0)
+    assert machine.run(_changed(machine, interval=778)) == ([f"install {LABEL}"], 0)
 
 
 def test_an_installed_service_that_does_not_stay_up_is_taken_out_again(machine: Machine) -> None:
@@ -584,7 +586,7 @@ def test_a_label_launchd_holds_without_a_plist_is_taken_out_by_a_reload_only(mac
     assert failures == 1 and lines[0].startswith(f"failed  {LABEL}: bootstrap: exited 5")
     assert "bootout" not in machine.calls() and (machine.state / "loaded" / LABEL).exists()
     assert not machine.plist_path().exists()
-    assert machine.force(declared) == ([f"install  {LABEL}"], 0)
+    assert machine.force(declared) == ([f"install {LABEL}"], 0)
     assert machine.loaded() == machine.installed()
 
 
@@ -592,7 +594,7 @@ def test_a_label_launchd_holds_without_a_plist_is_taken_out_by_a_reload_only(mac
 def test_a_forced_reload_installs_a_service_that_has_no_plist(machine: Machine, launcher: bool) -> None:
     machine.uninstall()
     declared = _changed(machine, launcher=launcher)
-    assert machine.force(declared) == ([f"install  {LABEL}"], 0)
+    assert machine.force(declared) == ([f"install {LABEL}"], 0)
     assert machine.loaded() == machine.installed()
     assert (machine.installed()["ProgramArguments"][0] == "/bin/true") is not launcher
     assert machine.record[LABEL]["state"] == service_reload.INSTALLED

@@ -65,7 +65,7 @@ The list in `repos.toml` is the one its maintainer runs. Read it, `services.toml
    bin/platform check
    ```
 
-The switch-over puts links and commands into `~/.local/bin/`, installs the services of `services.toml` into `~/Library/LaunchAgents/` and starts them. `bin/platform rollback` undoes it.
+The switch-over puts links and commands into `~/.local/bin/`, installs the services of `services.toml` into `~/Library/LaunchAgents/` and starts them. `bin/platform rollback` undoes it, and takes out the services installed since.
 
 From then on the `com.synforger.platform-update` service **runs new code on this machine by itself**: every 10 minutes it brings the repositories marked `auto_update` to the head of their branch (see [Keeping every machine up to date](#keeping-every-machine-up-to-date)). When it moves the guard (`guard-dispatcher`), it runs that repository's `scripts/bootstrap-machine.sh`, which points the machine's git hooks and `gh` at the guard. To keep a repository where it is, add it to `~/agent-platform/config/platform/repos.toml`:
 
@@ -82,7 +82,7 @@ bin/platform build              # folders, clones, environments, and the entry p
 bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
 bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
-bin/platform rollback           # undo every switch-over step done so far
+bin/platform rollback           # undo every switch-over step done so far, and take out the services installed since
 bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, install and reload the services as declared, and cut logs past 5 MB
 bin/platform reload <label>...  # reload or install services now, such as one whose program name changed
 bin/platform records share      # make two accounts' conversation records one folder (unshare takes it back, --plan only prints)
@@ -98,7 +98,7 @@ bin/platform records share      # make two accounts' conversation records one fo
 
 ## Switching a machine over
 
-A machine that already runs the tools and agents from their old places switches over with `platform cutover`. What to move, copy and rewrite on that machine is listed in `config/platform/cutover.toml`; `platform cutover --plan` prints every step. Every step records how to undo it, so a switch-over that stops resumes where it stopped, and `platform rollback` puts the home back.
+A machine that already runs the tools and agents from their old places switches over with `platform cutover`. What to move, copy and rewrite on that machine is listed in `config/platform/cutover.toml`; `platform cutover --plan` prints every step. Every step records how to undo it, so a switch-over that stops resumes where it stopped, and `platform rollback` puts the home back. The services that `update` or `reload` installed are not steps of the switch-over: once every step is undone, `rollback` takes each declared or recorded service whose plist in `~/Library/LaunchAgents/` is still one of this platform (its `AGENT_PLATFORM_ROOT` names this root) out of launchd and removes the plist, with a line `undone  install:<label>`; a service recorded as installed whose plist is already gone is taken out of launchd as well. A plist from before the platform stays.
 
 When a checkout that Claude Code runs in moves (a `[[move]]`), the switch-over also brings Claude Code's view of it along, for every config folder named in `claude_config_dirs`:
 
@@ -109,7 +109,7 @@ claude_config_dirs = ["~/.claude"]
 - the conversation folders under `<config folder>/projects/` are renamed to the new path
 - what Claude Code kept about the old path (whether it trusts the folder, its allowed tools) is copied to the new path, so a session started there does not stop at the question whether to trust the folder
 
-After a switch-over, `platform check` also names a moved checkout that a config folder trusted at the old path and does not trust at the new one, and a service the switch-over started that is not loaded, not running, or keeps exiting and starting again, with the log to read. It also names a link or command in the home that does not lead where the build staged it, such as one still pointing at a checkout's old place.
+After a switch-over, `platform check` also names a moved checkout that a config folder trusted at the old path and does not trust at the new one, and a service the switch-over started, or any other declared one whose plist is installed, that is not loaded, not running, or keeps exiting and starting again, with the log to read (one declared `stopped` is not expected to run). It also names a link or command in the home that does not lead where the build staged it, such as one still pointing at a checkout's old place.
 
 The guard's entry points in the home (`~/.git-hooks/` and `~/.local/bin/gh`) are not in `layout.toml`. The guard's own `scripts/bootstrap-machine.sh` writes them, and a machine's switch-over runs it once the guard's repository is in place, so the guard can rearrange its files without the manifest falling behind.
 
@@ -206,7 +206,7 @@ What was held back, and why, is in `update.json` under `held_back`. A check that
 
 At the end of each run `update` makes every service's plist again from the manifest files as they are then (a repository pulled in this run may be the manifest itself) and compares it with the one installed in `~/Library/LaunchAgents/`, as parsed contents rather than bytes. A service whose plist is the same is not touched, so running it again changes nothing.
 
-On a machine that has switched over, a declared service without an installed plist, such as one added to the machine's `services.toml`, is installed and started: its plist is put in `~/Library/LaunchAgents/`, loaded with `bootstrap`, and a service that keeps running is watched like a restart is. One that runs every so many seconds runs once as it is loaded. `hold_restart` is not asked, since nothing is running yet. A line `install  <label>` says so. If any of that fails, the service is taken out again when this run loaded it and the plist is removed, and the same plist is tried on three runs, then left until the declaration changes. Two kinds are not installed by `update`: one declared `stopped`, and one with `launcher = false`, since macOS asks for its permissions in its own name and the answer needs someone in front of the Mac. `platform check` names a service that is declared and not installed, and `platform reload <label>` installs and starts it.
+On a machine that has switched over, a declared service without an installed plist, such as one added to the machine's `services.toml`, is installed and started: its plist is put in `~/Library/LaunchAgents/`, loaded with `bootstrap`, and a service that keeps running is watched like a restart is. One that runs every so many seconds runs once as it is loaded. `hold_restart` is not asked, since nothing is running yet. A line `install <label>` says so. If any of that fails, the service is taken out again when this run loaded it and the plist is removed, and the same plist is tried on three runs, then left until the declaration changes. Two kinds are not installed by `update`: one declared `stopped`, and one with `launcher = false`, since macOS asks for its permissions in its own name and the answer needs someone in front of the Mac. `platform check` names a service that is declared and not installed, and `platform reload <label>` installs and starts it.
 
 For an installed plist that differs:
 
@@ -217,7 +217,7 @@ For an installed plist that differs:
 
 A service a machine declares in place of the product's (`replaces`) is handled the same way, since the manifest already holds it instead. A service that runs every so many seconds runs once when it is loaded again. The plist is a copy of the declaration: a key written into the installed file by hand is replaced. The record keeps what each installed plist was when it last matched its declaration, so `platform check` names a change made by hand as a problem before a reload drops it, a held or waiting line says it will be dropped, and a reload that dropped one says so. The reload itself goes ahead as before. A service update has not yet seen in line with its declaration has nothing to compare with, and is not named.
 
-What happened to each service (installed, reloaded, held, waiting, failed) is kept in `update.json` under `services`; `platform check` prints waiting and failed ones as problems and held ones as lines to read.
+What happened to each service (installed, reloaded, held, waiting, failed) is kept in `update.json` under `services`; `platform check` prints waiting and failed ones as problems (`service install failed` or `service reload failed`) and held ones as lines to read.
 
 ```sh
 bin/platform reload com.example.tool   # reload or install now, whatever update leaves to a person; run it in front of the Mac
