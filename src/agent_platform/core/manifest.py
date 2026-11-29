@@ -142,7 +142,8 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
 
     The person's files (<root>/config/platform/repos.toml and services.toml) hold what is not part of the
     product: agents' bodies and tools kept only on that machine. A person's repo entry named like a product one
-    adds to it (e.g. the `extras` that machine uses), and a person's service that `replaces` a product service's
+    adds to it (e.g. the `extras` that machine uses), and so does a person's service labelled like a product one
+    (e.g. the Tailscale openings that machine has to it). A person's service that `replaces` a product service's
     label stands in for it (e.g. the same tool under the label and port that machine already runs).
     """
     layout = _read(manifest_dir / "layout.toml")
@@ -150,8 +151,8 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
                     _entries("repo", personal_dir and personal_dir / "repos.toml"))
     personal_services = _entries("service", personal_dir and personal_dir / "services.toml")
     replaced = {entry["replaces"] for entry in personal_services if entry.get("replaces")}
-    services = [entry for entry in _entries("service", manifest_dir / "services.toml")
-                if entry["label"] not in replaced] + personal_services
+    services = _merged([entry for entry in _entries("service", manifest_dir / "services.toml")
+                        if entry["label"] not in replaced], personal_services, key="label")
     return Manifest(
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
@@ -202,11 +203,11 @@ def _repo(entry: dict) -> RepoEntry:
     return RepoEntry(**{**entry, **lists, "verify": verify})
 
 
-def _merged(product: list[dict], personal: list[dict]) -> list[dict]:
-    """The product's repos with a person's same-named entries laid over them, then the person's own repos."""
-    by_name = {entry["name"]: entry for entry in personal}
-    merged = [{**entry, **by_name.pop(entry["name"], {})} for entry in product]
-    return merged + [entry for entry in personal if entry["name"] in by_name]
+def _merged(product: list[dict], personal: list[dict], *, key: str = "name") -> list[dict]:
+    """The product's entries with a person's entries of the same `key` laid over them, then the person's own."""
+    by_key = {entry[key]: entry for entry in personal}
+    merged = [{**entry, **by_key.pop(entry[key], {})} for entry in product]
+    return merged + [entry for entry in personal if entry[key] in by_key]
 
 
 def _entries(key: str, *paths: Path | None) -> list[dict]:
