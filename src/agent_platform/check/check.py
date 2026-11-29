@@ -46,8 +46,9 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
 
 
 def update_notes(manifest: Manifest, platform: Platform) -> list[str]:
-    """Lines about what `platform update` is holding back for now: a reload that waits while the tool is busy, a head
-    whose Actions are not done, a repository this machine stands still.
+    """Lines about what `platform update` is holding back for now (a reload that waits while the tool is busy, a head
+    whose Actions are not done, a repository this machine stands still), and why the openings no service answers are
+    open.
 
     Like the drift lines these are to read, not problems: they do not change the exit status.
     """
@@ -57,7 +58,8 @@ def update_notes(manifest: Manifest, platform: Platform) -> list[str]:
     # update records the freeze of an auto-updated repository; the others' are only in the declaration.
     frozen = [f"repo frozen: {repo.path} ({repo.freeze}; do not move it)"
               for repo in manifest.repos if repo.freeze and not repo.auto_update]
-    return stopped + frozen + update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
+    held = update_lines.notes(update_record.load(platform), paths, datetime.now().astimezone())
+    return stopped + frozen + tailscale_openings.notes(manifest.outside_openings) + held
 
 
 def drift_lines(manifest: Manifest, platform: Platform) -> list[str]:
@@ -230,21 +232,21 @@ def _launcher_mismatch(label: str, declares_launcher: bool, through_launcher: bo
 
 
 def _tailscale(manifest: Manifest) -> list[str]:
-    """Where what Tailscale has open and what the services declare differ, or one line when that cannot be told.
+    """Where what Tailscale has open and what is declared differ, or one line when that cannot be told.
 
-    A machine without Tailscale whose services declare no opening has nothing to say.
+    A machine without Tailscale that declares no opening has nothing to say.
     """
     unchecked = "tailscale openings cannot be checked:"
     command = tailscale_status.find_command()
     if command is None:
-        if not any(service.tailscale for service in manifest.services):
+        if not manifest.outside_openings and not any(service.tailscale for service in manifest.services):
             return []
         return [f"{unchecked} no {tailscale_status.COMMAND_NAME} on PATH and no {tailscale_status.APP_COMMAND}"]
     try:
         open_now = tailscale_openings.opened(tailscale_status.read(command))
     except tailscale_openings.StatusError as error:
         return [f"{unchecked} {error}"]
-    return tailscale_openings.problems(manifest.services, open_now)
+    return tailscale_openings.problems(manifest.services, manifest.outside_openings, open_now)
 
 
 def _restart_on(manifest: Manifest) -> list[str]:

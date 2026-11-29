@@ -245,7 +245,7 @@ A service declared with `stopped = "reason"` stays declared while this machine k
 
 ## Openings through Tailscale
 
-A port that Tailscale opens to the tailnet (`tailscale serve`) or to the internet (`tailscale funnel`) stays open until someone closes it, also after what answered it is gone. So each opening is declared on the service that answers it, one `[[service.tailscale]]` table per path:
+A port that Tailscale opens to the tailnet (`tailscale serve`) or to the internet (`tailscale funnel`) stays open until someone closes it, also after what answered it is gone. So each opening is declared in `services.toml` (the product's or the machine's): on the service that answers it, one `[[service.tailscale]]` table per path:
 
 ```toml
 [[service]]
@@ -271,7 +271,22 @@ target = "http://127.0.0.1:8001/hook"
 | `path` | the path under that port; `"/"` when left out |
 | `target` | where the requests go, written as `tailscale serve status --json` shows it: the `Proxy` address of a web path, `tcp://<address>` (or `tls-terminated-tcp://<address>`) for a forwarded TCP port |
 
-`platform check` reads `tailscale serve status --json` (from `tailscale` on `PATH`, else the command inside `/Applications/Tailscale.app`), including a `serve` or `funnel` still running in a terminal, and compares all four fields. It names as a problem an opening that is open and declared nowhere, and a declared one that is not open. The closed openings of a service declared `stopped` are not counted; the line for its stop gives the reason. When it cannot tell what is open (a service declares an opening and there is no command, the command fails, or its answer holds something the check does not read), it says so as a problem. A machine with no Tailscale and no declared opening gets no line.
+`platform check` reads `tailscale serve status --json` (from `tailscale` on `PATH`, else the command inside `/Applications/Tailscale.app`), including a `serve` or `funnel` still running in a terminal, and compares all four fields. It names as a problem an opening that is open and declared nowhere, and a declared one that is not open. The closed openings of a service declared `stopped` are not counted; the line for its stop gives the reason. When it cannot tell what is open (an opening is declared and there is no command, the command fails, or its answer holds something the check does not read), it says so as a problem. A machine with no Tailscale and no declared opening gets no line.
+
+An opening answered by something that is not a service in these files, such as a server someone set up by hand, is declared at the top level of the same file, with the reason it is open. A table without a reason is refused:
+
+```toml
+[[tailscale]]
+mode = "serve"
+port = 443
+path = "/screen"
+target = "http://localhost:8002/screen"
+reason = "screen sharing, run by its own launchd job"
+```
+
+`platform check` prints each of these reasons as a line to read and compares the opening like any other: it is a problem when it is closed or differs in a field.
+
+Update before declaring: a `platform` from before these tables fails every command on a `[[service.tailscale]]` table, `update` included, so it cannot update itself past one (a top-level `[[tailscale]]` it silently ignores). Write the tables once the machine's `manifest/` checkout has this version.
 
 Nothing here opens or closes an opening: that is done with `tailscale` itself.
 

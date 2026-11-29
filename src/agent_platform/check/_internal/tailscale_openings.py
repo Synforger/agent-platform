@@ -1,9 +1,9 @@
-"""Compare what Tailscale has open with what the services declare.
+"""Compare what Tailscale has open with what is declared.
 
 Called by check.py with the parsed answer of `tailscale serve status --json`; it reads no file and runs nothing, so
 the tests call it directly.
 """
-from agent_platform.core.manifest import ServiceEntry, TailscaleOpening
+from agent_platform.core.manifest import OutsideOpening, ServiceEntry, TailscaleOpening
 
 # The parts of the answer read here. "Foreground" holds, for each `serve` or `funnel` still running in a terminal,
 # a configuration of the same shape.
@@ -42,18 +42,27 @@ def opened(status: object) -> set[TailscaleOpening]:
     return openings
 
 
-def problems(services: tuple[ServiceEntry, ...], open_now: set[TailscaleOpening]) -> list[str]:
-    """One line for each opening no service declares, and for each declared one that is closed although its service
-    is not declared stopped."""
+def problems(services: tuple[ServiceEntry, ...], outside: tuple[OutsideOpening, ...],
+             open_now: set[TailscaleOpening]) -> list[str]:
+    """One line for each opening declared nowhere, and for each declared one that is closed, unless the service that
+    declares it is declared stopped."""
+    expected = [(service.label, opening) for service in services if not service.stopped
+                for opening in service.tailscale]
+    expected += [("[[tailscale]]", entry.opening) for entry in outside]
     declared = {opening for service in services for opening in service.tailscale}
+    declared.update(entry.opening for entry in outside)
     lines = [f"tailscale opening not declared: {_words(opening)} (add it as [[service.tailscale]] to the service "
-             f"that answers it, or close it)"
+             f"that answers it, or as [[tailscale]] with a reason when no service here does, or close it)"
              for opening in sorted(open_now - declared,
                                    key=lambda found: (found.port, found.path, found.mode, found.target))]
-    lines += [f"tailscale opening declared but not open: {service.label}: {_words(opening)}"
-              for service in services if not service.stopped
-              for opening in service.tailscale if opening not in open_now]
+    lines += [f"tailscale opening declared but not open: {owner}: {_words(opening)}"
+              for owner, opening in expected if opening not in open_now]
     return lines
+
+
+def notes(outside: tuple[OutsideOpening, ...]) -> list[str]:
+    """Why each opening that no service here answers is declared to be open."""
+    return [f"tailscale opening of no service: {_words(entry.opening)} ({entry.reason})" for entry in outside]
 
 
 def _port(address: str) -> int:

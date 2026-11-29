@@ -2,6 +2,7 @@
 and that it cannot tell when it cannot. Tailscale's answers are made up in the shape `serve status --json` gives."""
 import dataclasses
 import json
+import re
 import shlex
 from pathlib import Path
 
@@ -126,7 +127,8 @@ def test_an_opening_declared_nowhere_is_named(made_up: tuple[Path, Platform], tm
 
     assert check._tailscale(manifest) == [
         "tailscale opening not declared: funnel port 8443 path /hook -> http://127.0.0.1:8002/hook "
-        "(add it as [[service.tailscale]] to the service that answers it, or close it)"]
+        "(add it as [[service.tailscale]] to the service that answers it, or as [[tailscale]] with a reason when no "
+        "service here does, or close it)"]
 
 
 @pytest.mark.parametrize(("line", "changed"), [
@@ -248,6 +250,69 @@ def test_declared_openings_without_a_command_cannot_be_checked(made_up: tuple[Pa
 
 def test_a_machine_without_tailscale_and_without_declarations_says_nothing(made_up: tuple[Path, Platform]) -> None:
     assert check._tailscale(_manifest(made_up, "")) == []
+
+
+OUTSIDE = """
+[[tailscale]]
+mode = "funnel"
+port = 8443
+path = "/hook"
+target = "http://127.0.0.1:8002/hook"
+reason = "a server set up by hand"
+"""
+
+# The two openings of the tool's service, with the third one declared outside the services instead.
+WITH_OUTSIDE = DECLARED.split(f'[[service]]\nlabel = "{WEEKLY}"')[0] + OUTSIDE
+
+
+def test_an_opening_outside_the_services_is_declared_and_its_reason_is_a_note(
+        made_up: tuple[Path, Platform], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _answers(tmp_path, monkeypatch, STATUS)
+    manifest = _manifest(made_up, WITH_OUTSIDE)
+
+    assert check._tailscale(manifest) == []
+    assert ("tailscale opening of no service: funnel port 8443 path /hook -> http://127.0.0.1:8002/hook "
+            "(a server set up by hand)") in check.update_notes(manifest, made_up[1])
+
+
+def test_a_machines_own_file_declares_openings_outside_the_services(made_up: tuple[Path, Platform]) -> None:
+    (made_up[1].root / "config/platform/services.toml").write_text(OUTSIDE)
+
+    manifest = _manifest(made_up, "")
+
+    assert [(entry.opening.port, entry.reason) for entry in manifest.outside_openings] == [
+        (8443, "a server set up by hand")]
+
+
+def test_a_closed_opening_outside_the_services_is_named(made_up: tuple[Path, Platform], tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    _answers(tmp_path, monkeypatch, {})
+
+    assert check._tailscale(_manifest(made_up, OUTSIDE)) == [
+        "tailscale opening declared but not open: [[tailscale]]: funnel port 8443 path /hook -> "
+        "http://127.0.0.1:8002/hook"]
+
+
+@pytest.mark.parametrize(("line", "changed", "refusal"), [
+    ('reason = "a server set up by hand"', "", "port 8443 path /hook: a reason is needed"),
+    ('reason = "a server set up by hand"', 'reason = " "', "port 8443 path /hook: a reason is needed"),
+    ('mode = "funnel"', 'mode = "public"', "mode 'public'"),
+])
+def test_an_opening_outside_the_services_without_a_reason_or_with_a_wrong_field_is_refused(
+        made_up: tuple[Path, Platform], line: str, changed: str, refusal: str) -> None:
+    with pytest.raises(ValueError, match=re.escape(f"[[tailscale]] {refusal}")):
+        _manifest(made_up, OUTSIDE.replace(line, changed))
+
+
+def test_a_reason_on_a_services_opening_is_refused(made_up: tuple[Path, Platform]) -> None:
+    with pytest.raises(TypeError, match="reason"):
+        _manifest(made_up, DECLARED.replace("port = 8443", 'port = 8443\nreason = "why"'))
+
+
+def test_openings_outside_the_services_without_a_command_cannot_be_checked(made_up: tuple[Path, Platform]) -> None:
+    [problem] = check._tailscale(_manifest(made_up, OUTSIDE))
+
+    assert problem.startswith("tailscale openings cannot be checked: ")
 
 
 def test_the_command_on_path_comes_before_the_apps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

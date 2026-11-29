@@ -74,6 +74,20 @@ class TailscaleOpening:
 
 
 @dataclass(frozen=True)
+class OutsideOpening:
+    """An opening answered by something that is not a service declared here, with the reason it is open."""
+
+    opening: TailscaleOpening
+    reason: str
+
+    def __post_init__(self) -> None:
+        _check_opening("[[tailscale]]", self.opening)
+        if not self.reason.strip():
+            raise ValueError(f"[[tailscale]] port {self.opening.port} path {self.opening.path}: a reason is needed, "
+                             f"so that `platform check` can say why it is open")
+
+
+@dataclass(frozen=True)
 class ServiceEntry:
     """A resident service, rendered into a launchd plist."""
 
@@ -106,16 +120,7 @@ class ServiceEntry:
         if self.stopped is not None and not self.stopped.strip():
             raise ValueError(f"service {self.label}: stopped needs a reason, so that `platform check` can say why it is down")
         for opening in self.tailscale:
-            if opening.mode not in TAILSCALE_MODES:
-                raise ValueError(f"service {self.label}: tailscale mode {opening.mode!r}, want one of "
-                                 f"{', '.join(TAILSCALE_MODES)}")
-            if type(opening.port) is not int or not 0 < opening.port <= HIGHEST_PORT:
-                raise ValueError(f"service {self.label}: tailscale port {opening.port!r}, want a number from 1 to "
-                                 f"{HIGHEST_PORT}")
-            if not opening.path.startswith("/"):
-                raise ValueError(f"service {self.label}: tailscale path {opening.path!r}, want one starting with /")
-            if not opening.target.strip():
-                raise ValueError(f"service {self.label}: tailscale target is empty")
+            _check_opening(f"service {self.label}: tailscale", opening)
 
 
 @dataclass(frozen=True)
@@ -129,6 +134,7 @@ class Manifest:
     links: tuple[LinkEntry, ...] = field(default_factory=tuple)
     commands: tuple[CommandEntry, ...] = field(default_factory=tuple)
     services: tuple[ServiceEntry, ...] = field(default_factory=tuple)
+    outside_openings: tuple[OutsideOpening, ...] = field(default_factory=tuple)
 
 
 def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
@@ -155,6 +161,8 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),
         services=tuple(_service(entry) for entry in services),
+        outside_openings=tuple(_outside_opening(entry) for entry in _entries(
+            "tailscale", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")),
     )
 
 
@@ -163,6 +171,25 @@ def _service(entry: dict) -> ServiceEntry:
     openings = tuple(TailscaleOpening(**opening) for opening in entry.get("tailscale", ()))
     return ServiceEntry(**{**entry, "program": tuple(entry["program"]),
                            "hold_restart": tuple(entry.get("hold_restart", ())), "tailscale": openings})
+
+
+def _outside_opening(entry: dict) -> OutsideOpening:
+    """One top-level `[[tailscale]]` table as an OutsideOpening."""
+    fields = dict(entry)
+    reason = fields.pop("reason", "")
+    return OutsideOpening(TailscaleOpening(**fields), reason)
+
+
+def _check_opening(where: str, opening: TailscaleOpening) -> None:
+    """Refuse a declared opening that could not match an open one; `where` starts the message."""
+    if opening.mode not in TAILSCALE_MODES:
+        raise ValueError(f"{where} mode {opening.mode!r}, want one of {', '.join(TAILSCALE_MODES)}")
+    if type(opening.port) is not int or not 0 < opening.port <= HIGHEST_PORT:
+        raise ValueError(f"{where} port {opening.port!r}, want a number from 1 to {HIGHEST_PORT}")
+    if not opening.path.startswith("/"):
+        raise ValueError(f"{where} path {opening.path!r}, want one starting with /")
+    if not opening.target.strip():
+        raise ValueError(f"{where} target is empty")
 
 
 def _repo(entry: dict) -> RepoEntry:
