@@ -104,6 +104,4 @@ name = "manifest"
 url = "git@github.com:Synforger/agent-platform.git"
 path = "manifest"
 branch = "main"
-# No require_ci: the workflow does not run while this repository is private, so no head would ever count as green
-# and the update would stop taking it.
 auto_update = true
