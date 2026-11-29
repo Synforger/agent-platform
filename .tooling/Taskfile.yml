@@ -1,0 +1,106 @@
+# =============================================================================
+# personal-template / common tasks
+# =============================================================================
+# Distributed by the template: change it in the template repository. The
+# repository's root Taskfile.yml includes it with `flatten: true`, keeps its
+# own tasks there, and defines `ci:repo`, the repository's steps of `ci`.
+# Only `audit` and `gen-notices` may be excluded and rewritten there; every
+# other task here must run under its name (`lint:template` checks it).
+# =============================================================================
+
+version: '3'
+
+tasks:
+  ci:
+    desc: Full quality-gate suite (template drift + test contracts + docs freshness + version drift + ci:repo) — same entry point locally and in CI
+    cmds:
+      - task: lint:template
+      - task: lint:test-contracts
+      - task: docs:check
+      - task: lint:versions
+      - task: ci:repo
+
+  lint:template:
+    desc: Fail when a file of the template was changed here (recorded in .tooling/repo/template-lock.txt)
+    cmds:
+      - python3 .tooling/template/check_drift.py
+
+  template:sync:
+    desc: Take the template's latest files (TEMPLATE_PATH= a local clone, TEMPLATE_BRANCH= [develop], TEMPLATE_OVERWRITE=1 replaces changed files)
+    cmds:
+      - >-
+        TEMPLATE_PATH={{.TEMPLATE_PATH | default "" | shellQuote}}
+        TEMPLATE_BRANCH={{.TEMPLATE_BRANCH | default "" | shellQuote}}
+        TEMPLATE_OVERWRITE={{.TEMPLATE_OVERWRITE | default "" | shellQuote}}
+        python3 .tooling/template/sync.py
+
+  lint:test-contracts:
+    desc: Every test file is tied to a promise in a contract table (areas in .tooling/repo/test-areas.txt)
+    cmds:
+      - python3 .tooling/local-ci/check_test_contracts.py
+
+  publish:check:
+    desc: Pre-publication gate for flipping a repo private -> public (full-history audits + OSS surface checks)
+    cmds:
+      - bash .tooling/local-ci/publish-check.sh
+
+  docs:check:
+    desc: Verify docs freshness (paths / task names / tree diagrams vs reality)
+    cmds:
+      - bash .tooling/local-ci/docs-check.sh
+
+  doctor:
+    desc: Full diagnostic — toolchain floor + hooks/machine armament in one pass
+    cmds:
+      - bash .tooling/local-ci/doctor.sh
+      - if [ -f "$HOME/.git-hooks/doctor.sh" ]; then bash "$HOME/.git-hooks/doctor.sh"; else echo "guard-dispatcher not armed on this machine (machine-wide hooks missing)"; fi
+
+  pr:create:
+    desc: Create a GitHub PR with the title/body anon-scanned first (TITLE= BODY_FILE= [BASE=develop], needs guard-dispatcher)
+    cmds:
+      - bash "$HOME/.git-hooks/scripts/pr-create.sh" --title {{.TITLE | default "" | shellQuote}} --body-file {{.BODY_FILE | default "" | shellQuote}} --base {{.BASE | default "develop" | shellQuote}}
+
+  lint:versions:
+    desc: Detect downstream toolchain drift vs .tooling/repo/versions.yaml truth
+    cmds:
+      - bash .tooling/local-ci/lint-versions.sh
+
+  gen-notices:
+    desc: Regenerate THIRD_PARTY_NOTICES.md from the dependency tree (uv.lock / pnpm-lock.yaml choose the tool)
+    cmds:
+      - python3 .tooling/generate/gen_third_party_notices.py
+
+  audit:
+    desc: Aggregate security audit (anon-scan + gitleaks full history + the Python and Node dependency audits)
+    cmds:
+      - bash .tooling/local-ci/audit.sh
+
+  audit:deep:
+    desc: Deep anon audit across 11 sources (needs guard-dispatcher armed on this machine)
+    cmds:
+      - bash "$HOME/.git-hooks/scanners/anon-audit-deep.sh"
+
+  clean:
+    desc: Clean build artefacts + caches (LAYER=python|node|docs|all; all also removes .tooling/repo/clean-paths.txt)
+    cmds:
+      - bash .tooling/local-ci/clean.sh {{.LAYER | default "all" | shellQuote}}
+
+  version:bump:
+    desc: Bump version in .tooling/repo/bump-targets.yaml + listed files (LEVEL=patch|minor|major, DRY_RUN=1 for plan-only)
+    cmds:
+      - LEVEL={{.LEVEL | default "patch" | shellQuote}} DRY_RUN={{.DRY_RUN | default "0" | shellQuote}} bash .tooling/local-ci/version-bump.sh
+
+  release:cut:
+    desc: Bump version + commit + tag + push (LEVEL=patch|minor|major, SKIP_PUSH=1 to keep local, DRY_RUN=1 for plan-only)
+    cmds:
+      - LEVEL={{.LEVEL | default "patch" | shellQuote}} DRY_RUN={{.DRY_RUN | default "0" | shellQuote}} SKIP_PUSH={{.SKIP_PUSH | default "0" | shellQuote}} bash .tooling/local-ci/release-cut.sh
+
+  setup:branch-protection:
+    desc: Setup branch protection rules for main and develop
+    cmds:
+      - bash .tooling/github/setup-branch-protection.sh
+
+  init:github:
+    desc: Apply post-template GitHub settings (= secret scanning, PVR, merge config, branch protection)
+    cmds:
+      - OWNER={{.OWNER | default "" | shellQuote}} REPO={{.REPO | default "" | shellQuote}} bash .tooling/github/post-init-github-settings.sh

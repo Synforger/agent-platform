@@ -1,0 +1,71 @@
+# The files of the template, one on each line, written from a repository's root. Read by the template sync
+# (sync.py), the drift check (check_drift.py) and the template's own list check.
+#
+#   <path>              shipped: the sync writes the template's version, and the drift check refuses a change
+#   !<path>  # <why>    not copied by the sync; `task init` decides whether a new repository gets it
+#   ?<path>  # <why>    added by the sync only when the repository has no such file; the repository's own after that
+#
+# Every file of the template's `_core/` is on one line. A repository keeps a shipped file as its own with a
+# `!` line in .tooling/repo/template-paths.txt.
+
+.githooks/pre-commit
+.github/workflows/README.md
+.github/workflows/ci.yml
+.tooling/Taskfile.yml
+.tooling/generate/gen_third_party_notices.py
+.tooling/github/post-init-github-settings.sh
+.tooling/github/setup-branch-protection.sh
+.tooling/local-ci/audit.sh
+.tooling/local-ci/check_test_contracts.py
+.tooling/local-ci/clean.sh
+.tooling/local-ci/docs-check-ignore.base.txt
+.tooling/local-ci/docs-check.sh
+.tooling/local-ci/doctor.sh
+.tooling/local-ci/lint-versions.sh
+.tooling/local-ci/publish-check.sh
+.tooling/local-ci/release-cut.sh
+.tooling/local-ci/setup-lib.sh
+.tooling/local-ci/version-bump.sh
+.tooling/runners/run_bats.py
+.tooling/runners/run_scripts.py
+.tooling/template/check_drift.py
+.tooling/template/manifest.py
+.tooling/template/paths.base.txt
+.tooling/template/sync.py
+CONTRIBUTING.md
+
+?.github/actions/setup/action.yml  # the repository's tools and dependencies; the shipped ci.yml calls it
+?docs/internals/verification.md  # the repository's own ways of checking; the shipped CONTRIBUTING.md points to it
+
+!.editorconfig  # editor settings, written once
+!.gitattributes  # line endings, written once
+!.github/ISSUE_TEMPLATE/bug_report.md  # issue form, written once
+!.github/ISSUE_TEMPLATE/feature_request.md  # issue form, written once
+!.github/ISSUE_TEMPLATE/technical_debt.md  # issue form, written once
+!.github/PULL_REQUEST_TEMPLATE.md  # pull request form, written once
+!.gitignore  # the repository adds its own lines
+!.gitleaks.toml  # the repository's allowlist
+!.tooling/repo/bump-targets.yaml  # the repository's version and its files
+!.tooling/repo/docs-check-ignore.txt  # the repository's docs-check exceptions
+!.tooling/repo/template-paths.txt  # the repository's exclusions
+!.tooling/repo/test-areas.txt  # where the repository's contract tables are
+!.tooling/repo/versions.yaml  # the repository's toolchain floors
+!.vscode/extensions.json  # editor settings, written once
+!.vscode/settings.json  # editor settings, written once
+!README.md  # the repository's own front page
+!ROADMAP.md  # the repository's own plans
+!SECURITY.md  # the repository's own policy
+!THIRD_PARTY_NOTICES.md  # generated from the repository's dependencies
+!Taskfile.yml  # the repository's tasks; it includes .tooling/Taskfile.yml
+!_README.md  # about the template's `_core/` folder; `task init` removes it
+!docs/README.md  # the repository's own documents
+!docs/internals/README.md  # the repository's own documents
+!docs/internals/branch-protection.md  # the repository's own documents
+!docs/internals/template-usage.md  # how to start from the template; `task init` removes it
+!docs/logo.png  # the repository's own picture
+!docs/reference/README.md  # the repository's own documents
+!docs/setup/README.md  # the repository's own documents
+!docs/troubleshooting/README.md  # the repository's own documents
+!personalize.py  # run once after `task init`
+!scripts/init.py  # run once by `task init`
+!setup-requirements.txt  # what personalize.py needs

@@ -1,0 +1,11 @@
+# The template's docs-check exceptions, for the documents the template ships: one substring or glob per
+# line. Distributed: change it in the template repository. A repository's own exceptions go in
+# .tooling/repo/docs-check-ignore.txt.
+
+# Files a repository adds only when it needs them.
+.github/ISSUE_TEMPLATE/
+.githooks/pre-commit.repo
+.tooling/repo/clean-paths.txt
+.tooling/repo/docs-check-roots.txt
+.tooling/repo/notice-notes.txt
+.tooling/repo/test-areas.txt
