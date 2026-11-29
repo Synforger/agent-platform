@@ -1,0 +1,9 @@
+# Template files this repository keeps as its own. The template sync leaves them alone and the drift check
+# does not look at them. One line each, with the reason:
+#
+#   !<path>  # <why this repository does not take the template's file>
+#
+# The paths the template ships are listed in .tooling/template/paths.base.txt.
+
+!.github/workflows/ci.yml  # the template runs the gates on Linux; this repository drives launchd, clang and codesign, so they run on macOS
+!CONTRIBUTING.md  # this repository has one branch, main; the template's text sends pull requests to develop

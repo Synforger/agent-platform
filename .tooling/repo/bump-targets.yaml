@@ -1,0 +1,10 @@
+# The project version and the files `task version:bump` and `task release:cut` rewrite when it changes.
+# uv.lock records the version too: run `uv lock` after a bump and commit it with the rest.
+
+current_version: "0.1.0"
+
+targets:
+  - file: pyproject.toml
+    replacements:
+      - search: 'version = "{OLD}"'
+        replace: 'version = "{NEW}"'

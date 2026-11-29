@@ -1,12 +1,33 @@
+# =============================================================================
+# agent-platform / Taskfile
+# =============================================================================
+# This file is the repository's own. The template's common tasks (ci, docs,
+# versions, audit, release, GitHub settings, template sync) come from
+# .tooling/Taskfile.yml, included below. Do not repeat them here; only `audit`
+# and `gen-notices` may be excluded from the include and rewritten.
+#
+# `ci:repo` is the repository's part of `task ci`.
+# =============================================================================
+
 version: "3"
 
+includes:
+  template:
+    taskfile: ./.tooling/Taskfile.yml
+    flatten: true
+
 tasks:
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  ci:repo:
+    desc: This repository's gates (run by `task ci`)
+    cmds:
+      - task: test
+
   test:
     desc: Run the test suite in this repo's own environment
     cmds:
       - uv run -q pytest -q
-
-  ci:
-    desc: Every gate, the same entry locally and in CI
-    cmds:
-      - task: test

@@ -2,6 +2,8 @@
 
 One folder for everything an agent works with: its tools, its body, the settings people write, the state tools keep, the references it reads, the environments tools run in, and what can be thrown away.
 
+This repository holds the list of what goes into that folder and the `platform` command, which builds it on a Mac, switches the machine over to it, checks it, and keeps it up to date.
+
 ```
 ~/agent-platform/
 ├── manifest/     this repository: what lives where, and the `platform` command
@@ -15,25 +17,63 @@ One folder for everything an agent works with: its tools, its body, the settings
 └── cache/        anything that can be deleted at any time
 ```
 
-## The contract with tools
+## Requirements
 
-A tool given `AGENT_PLATFORM_ROOT` builds its own paths as `<root>/<role>/<tool>/` for `config`, `secrets`, `state`, `references` and `cache`. Without it the tool keeps its own defaults, so a tool works the same outside a platform.
+- macOS. Services run under launchd, and the launcher is compiled with `clang` and signed with `codesign` (`xcode-select --install`).
+- Python 3.11 or newer as `python3` on `PATH` (the Python that comes with macOS is older), also on the `PATH` of a launchd service: `/opt/homebrew/bin` or `/usr/local/bin`.
+- `git` and [uv](https://docs.astral.sh/uv/).
+- [Task](https://taskfile.dev/), Node.js and [pnpm](https://pnpm.io/), which `platform build` uses to build the client's screen.
+- For `platform update` to take new versions of the guard: the [GitHub CLI](https://cli.github.com/) signed in, and [bats](https://github.com/bats-core/bats-core).
 
-A tool that knows how this machine must be set up to use it, beyond what the platform builds, declares a command for `platform check` to ask:
+Each tool the platform holds has requirements of its own; read its README.
+
+## Setup
+
+The list in `repos.toml` is the one its maintainer runs. Read it, `services.toml` and `layout.toml` first: they say what is cloned, which services are installed and what is linked into the home.
+
+1. Clone this repository into the platform:
+
+   ```sh
+   git clone https://github.com/Synforger/agent-platform.git ~/agent-platform/manifest
+   cd ~/agent-platform/manifest
+   ```
+
+2. `repos.toml` clones over SSH. Without an SSH key on GitHub, have the clones go over HTTPS instead:
+
+   ```sh
+   mkdir -p ~/agent-platform/config/platform
+   cat > ~/agent-platform/config/platform/clone.toml <<'TOML'
+   [[rewrite]]
+   from = "git@github.com:Synforger/"
+   to = "https://github.com/Synforger/"
+   TOML
+   ```
+
+3. Build. This writes under `~/agent-platform/` only:
+
+   ```sh
+   bin/platform build
+   ```
+
+4. Configure the tools in `~/agent-platform/config/<tool>/`, as each tool's README says.
+
+5. Look at what a switch-over would change on this machine, then run it. End every Claude Code session first; it does not start while one runs.
+
+   ```sh
+   bin/platform cutover --plan
+   bin/platform cutover
+   bin/platform check
+   ```
+
+The switch-over puts links and commands into `~/.local/bin/`, installs the services of `services.toml` into `~/Library/LaunchAgents/` and starts them. `bin/platform rollback` undoes it.
+
+From then on the `com.synforger.platform-update` service **runs new code on this machine by itself**: every 10 minutes it brings the repositories marked `auto_update` to the head of their branch (see [Keeping every machine up to date](#keeping-every-machine-up-to-date)). When it moves the guard (`guard-dispatcher`), it runs that repository's `scripts/bootstrap-machine.sh`, which points the machine's git hooks and `gh` at the guard. To keep a repository where it is, add it to `~/agent-platform/config/platform/repos.toml`:
 
 ```toml
 [[repo]]
-name = "example-tool"
-check = ["python3", "scripts/check-setup.py", "--root", "{root}"]
+name = "guard-dispatcher"
+auto_update = false
 ```
-
-`check` runs it in the repository's checkout with `AGENT_PLATFORM_ROOT` set, `{root}` and `{home}` filled in, and 30 s to finish. Exit 0 means all is well. Any other exit makes every line it printed a problem (`tool check: <path>: <line>`), or one problem with the end of its error output when it printed none. A command that cannot start or does not finish is a problem too. The command only reads: it is run at every agent's startup, and what it names is fixed by the person or the tool that owns it. An example is a tool another tool's configuration calls: the called tool knows the right command lines, so it is the one that checks that the configuration has them.
-
-## Files
-
-- `layout.toml` — the top-level folders, the roles, and the entry points in the home that lead into the platform (links and commands)
-- `repos.toml` — which repository sits where, which branch the running copy follows, and which template it was made from
-- `services.toml` — the resident services, rendered into launchd plists
 
 ## Commands
 
@@ -49,6 +89,12 @@ bin/platform records share      # make two accounts' conversation records one fo
 ```
 
 `build` writes only under the platform root. The home is left as it is until a switch-over installs what is staged.
+
+## Files
+
+- `layout.toml` — the top-level folders, the roles, and the entry points in the home that lead into the platform (links and commands)
+- `repos.toml` — which repository sits where, which branch the running copy follows, and which template it was made from
+- `services.toml` — the resident services, rendered into launchd plists
 
 ## Switching a machine over
 
@@ -68,6 +114,10 @@ After a switch-over, `platform check` also names a moved checkout that a config 
 The guard's entry points in the home (`~/.git-hooks/` and `~/.local/bin/gh`) are not in `layout.toml`. The guard's own `scripts/bootstrap-machine.sh` writes them, and a machine's switch-over runs it once the guard's repository is in place, so the guard can rearrange its files without the manifest falling behind.
 
 A service or command of a tool with an environment runs that environment's own entry point, written `{env}/bin/<entry point>` in `services.toml`, and gets no `UV_PROJECT_ENVIRONMENT`. `uv run` would need that variable to find the environment, and every process the service starts, such as a terminal, would inherit it and point its own `uv run` at the service's environment. `build` refuses a service of such a tool that starts from `{uv}`. When a tool's dependencies change, run `build` again before restarting its service: the environment is synced there, not at start.
+
+## Settings of one machine
+
+What differs from one machine to the next is written under `config/platform/` in the platform, outside this repository.
 
 A machine whose SSH setup uses a host alias per account rewrites clone URLs in `config/platform/clone.toml`:
 
@@ -95,54 +145,6 @@ replaces = "com.claudepwa.backend"
 ```
 
 A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
-
-## One record folder for two accounts
-
-A machine with two Claude Code accounts (two entries in `claude_config_dirs`) can keep one folder of conversation records, so a conversation opens under the same id on either account. The first entry's `projects` holds the records and the second's becomes a link to it. Credentials and settings stay apart. The change moves every conversation, so run it from a terminal application outside every session, and not from a terminal of the client, which it stops:
-
-```sh
-bin/platform records share --plan    # what would move and what stops it; it changes nothing, and runs while sessions do
-bin/platform records share
-bin/platform records unshare         # takes the link away and gives the second account its records back
-```
-
-Both directions refuse, before they stop anything, while a Claude Code runs (an ancestor of the command counts) or an update runs, in a terminal of the client, and when the client's plist is not installed. `share` also refuses a name that both accounts have with other content, folders on different disks, and two entries that lead to one folder. They stop the client's resident service while the folders change and start it again. For that while they ignore Ctrl-C, a closed terminal and a plain kill; after a `kill -9`, running the command again also starts the client.
-
-Every run of either direction that changes something first clones each folder that is there to `~/.claude-backup-<time>/projects/` and, for the second account, `~/.claude-backup-<time>-<its folder>/projects/`. Nothing removes these copies: the command prints them, and a person removes them once the result is seen. A run that stopped is finished by running it again, or undone by the other direction. `platform check` names a change left half done and a link that no longer leads to the records.
-
-`unshare` gives back the entries that came from the second account, with what was written into them since. Records begun after the sharing outside those entries stay with the first account, because a record does not say which account wrote it.
-
-## Permissions
-
-macOS asks for a permission (screen recording, files, the microphone, ...) in the name of the process launchd started, and everything that process starts, down to a terminal and the commands typed in it, is judged under that name. Started directly, a Python service makes that name a Python whose path and signature change with each release, so each Python update asks for every permission again and leaves an old row in System Settings.
-
-So launchd starts every service through one small program, `state/platform/launcher/agent-platform`, which runs the service as its child and stays its parent. Each permission is granted once to `agent-platform`, whichever tool or Python asks. `build` compiles it with `clang` (`xcode-select --install`) and signs it, and leaves it as it is while `launcher.c` does not change: a new binary would need every permission granted again, which is also why it sits in `state/` rather than `envs/`. `check` names a service that a machine still starts without it.
-
-A service that holds a permission of its own, such as Full Disk Access given to its binary alone, declares `launcher = false` and is started directly: under the launcher, macOS would judge it by the launcher's permissions, and giving it that permission there would hand it to every terminal as well. `check` then names that service if a machine starts it through the launcher.
-
-```toml
-[[service]]
-label = "com.example.backup"
-...
-launcher = false
-```
-
-A terminal keeps the name it was started under, so tabs inside a tmux server that was already running change over when that server next starts.
-
-## Priority
-
-launchd gives a service the default share of CPU and memory. A service the operator works through, such as the screen of a client, declares `process_type = "Interactive"` (launchd's `ProcessType`): macOS then treats it like the app in front and does not put it behind other work, such as a heavy build, when CPU and memory run short. `Background`, `Standard` and `Adaptive` are the other values launchd takes; `build` refuses anything else.
-
-```toml
-[[service]]
-label = "com.example.client"
-...
-process_type = "Interactive"
-```
-
-## Stopped on purpose
-
-A service declared with `stopped = "reason"` stays declared while this machine keeps it out of launchd. `platform check` prints the reason as a line to read instead of `service not loaded`, and names it as a problem if it is loaded, such as after a login (launchd loads what is in `~/Library/LaunchAgents/` then). `update`, `reload` and `cutover` do not load or restart it. Writing the field does not take a running service out: do that with `launchctl bootout`. To end the stop, remove the line and load the service with `launchctl bootstrap`.
 
 ## Keeping every machine up to date
 
@@ -209,6 +211,68 @@ bin/platform reload com.example.tool   # reload now, whatever update leaves to a
 
 Each run of `update` ends by cutting the services' logs: every `StandardOutPath` and `StandardErrorPath` of an installed plist of a declared service that has reached 5 MB is copied to `<log>.1` (with the log's permissions) and emptied in place, and the earlier pieces move up to `<log>.3`; the one past it is dropped. launchd opens these files for appending, so the service goes on writing from the start of the same file and nothing restarts; lines written between the copy and the emptying are lost. A line `rotate  <log>` says which were cut.
 
+## Permissions
+
+macOS asks for a permission (screen recording, files, the microphone, ...) in the name of the process launchd started, and everything that process starts, down to a terminal and the commands typed in it, is judged under that name. Started directly, a Python service makes that name a Python whose path and signature change with each release, so each Python update asks for every permission again and leaves an old row in System Settings.
+
+So launchd starts every service through one small program, `state/platform/launcher/agent-platform`, which runs the service as its child and stays its parent. Each permission is granted once to `agent-platform`, whichever tool or Python asks. `build` compiles it with `clang` (`xcode-select --install`) and signs it, and leaves it as it is while `launcher.c` does not change: a new binary would need every permission granted again, which is also why it sits in `state/` rather than `envs/`. `check` names a service that a machine still starts without it.
+
+A service that holds a permission of its own, such as Full Disk Access given to its binary alone, declares `launcher = false` and is started directly: under the launcher, macOS would judge it by the launcher's permissions, and giving it that permission there would hand it to every terminal as well. `check` then names that service if a machine starts it through the launcher.
+
+```toml
+[[service]]
+label = "com.example.backup"
+...
+launcher = false
+```
+
+A terminal keeps the name it was started under, so tabs inside a tmux server that was already running change over when that server next starts.
+
+## Priority
+
+launchd gives a service the default share of CPU and memory. A service the operator works through, such as the screen of a client, declares `process_type = "Interactive"` (launchd's `ProcessType`): macOS then treats it like the app in front and does not put it behind other work, such as a heavy build, when CPU and memory run short. `Background`, `Standard` and `Adaptive` are the other values launchd takes; `build` refuses anything else.
+
+```toml
+[[service]]
+label = "com.example.client"
+...
+process_type = "Interactive"
+```
+
+## Stopped on purpose
+
+A service declared with `stopped = "reason"` stays declared while this machine keeps it out of launchd. `platform check` prints the reason as a line to read instead of `service not loaded`, and names it as a problem if it is loaded, such as after a login (launchd loads what is in `~/Library/LaunchAgents/` then). `update`, `reload` and `cutover` do not load or restart it. Writing the field does not take a running service out: do that with `launchctl bootout`. To end the stop, remove the line and load the service with `launchctl bootstrap`.
+
+## One record folder for two accounts
+
+A machine with two Claude Code accounts (two entries in `claude_config_dirs`) can keep one folder of conversation records, so a conversation opens under the same id on either account. The first entry's `projects` holds the records and the second's becomes a link to it. Credentials and settings stay apart. The change moves every conversation, so run it from a terminal application outside every session, and not from a terminal of the client, which it stops:
+
+```sh
+bin/platform records share --plan    # what would move and what stops it; it changes nothing, and runs while sessions do
+bin/platform records share
+bin/platform records unshare         # takes the link away and gives the second account its records back
+```
+
+Both directions refuse, before they stop anything, while a Claude Code runs (an ancestor of the command counts) or an update runs, in a terminal of the client, and when the client's plist is not installed. `share` also refuses a name that both accounts have with other content, folders on different disks, and two entries that lead to one folder. They stop the client's resident service while the folders change and start it again. For that while they ignore Ctrl-C, a closed terminal and a plain kill; after a `kill -9`, running the command again also starts the client.
+
+Every run of either direction that changes something first clones each folder that is there to `~/.claude-backup-<time>/projects/` and, for the second account, `~/.claude-backup-<time>-<its folder>/projects/`. Nothing removes these copies: the command prints them, and a person removes them once the result is seen. A run that stopped is finished by running it again, or undone by the other direction. `platform check` names a change left half done and a link that no longer leads to the records.
+
+`unshare` gives back the entries that came from the second account, with what was written into them since. Records begun after the sharing outside those entries stay with the first account, because a record does not say which account wrote it.
+
+## The contract with tools
+
+A tool given `AGENT_PLATFORM_ROOT` builds its own paths as `<root>/<role>/<tool>/` for `config`, `secrets`, `state`, `references` and `cache`. Without it the tool keeps its own defaults, so a tool works the same outside a platform.
+
+A tool that knows how this machine must be set up to use it, beyond what the platform builds, declares a command for `platform check` to ask:
+
+```toml
+[[repo]]
+name = "example-tool"
+check = ["python3", "scripts/check-setup.py", "--root", "{root}"]
+```
+
+`check` runs it in the repository's checkout with `AGENT_PLATFORM_ROOT` set, `{root}` and `{home}` filled in, and 30 s to finish. Exit 0 means all is well. Any other exit makes every line it printed a problem (`tool check: <path>: <line>`), or one problem with the end of its error output when it printed none. A command that cannot start or does not finish is a problem too. The command only reads: it is run at every agent's startup, and what it names is fixed by the person or the tool that owns it. An example is a tool another tool's configuration calls: the called tool knows the right command lines, so it is the one that checks that the configuration has them.
+
 ## Templates
 
 A repository made from a template (`personal-template` or `agent-template`) names it in `repos.toml`:
@@ -231,12 +295,18 @@ template drift: tools/some-tool from personal-template: 12 missing, 9 differ, 29
 Which files a template ships comes from the template's own sync list:
 
 - `agent-template` lists them in `.synced-paths.txt` (paths relative to its `src/`; a trailing `/` stands for a whole folder; `!` lines are declared not synced and are skipped).
-- `personal-template` has no list file; its `install:core` copies `_core/` except what the `--exclude=` flags in `_core/scripts/install-core.sh` name, and those flags are read as the list.
+- `personal-template` lists them in `_core/.tooling/template/paths.base.txt` (paths relative to `_core/`). A plain line is shipped; a `!` line is not copied and a `?` line is added only when missing, so neither is compared. A file a repository keeps as its own, with a `!` line in its `.tooling/repo/template-paths.txt`, is not counted.
 
 A template that is not in the list, is not checked out, or has neither list is reported as a problem.
 
-## Tests
+## Development
 
 ```sh
 task ci
 ```
+
+`task ci` runs every check, the tests included; GitHub Actions runs the same command on a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) and [how this repository is verified](docs/internals/verification.md). Report a security problem as [SECURITY.md](SECURITY.md) says.
+
+## License
+
+Apache-2.0 (see [LICENSE](LICENSE)). The dependencies are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

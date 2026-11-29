@@ -1,0 +1,56 @@
+name: CI
+
+# Mirror of the local gate suite — the checks themselves live in the
+# Taskfile / .tooling and run offline; this workflow only gives GitHub
+# a trigger to run the same `task ci` on pull requests, so external
+# contributors get a status check without owning the guard machinery.
+#
+# This repository's own copy of the template's workflow, kept apart for one
+# difference: the gates run on macOS, since the tests compile and sign the
+# launcher with clang and codesign. What the gates need installed goes into
+# .github/actions/setup/action.yml.
+#
+# Visibility guard: public-repo runner minutes are free; on a private
+# repository this workflow refuses to run so it can never consume the
+# plan's minute quota. Local gates remain the source of truth there.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the docs gate resolves references against history
+          persist-credentials: false
+      # A pinned release archive, verified against its checksum, instead of an install script fetched at run time.
+      - name: Install go-task
+        env:
+          TASK_VERSION: v3.54.0
+          TASK_SHA256: 12a69fcf37bb8d5bc9150c44f9a936775b73e59ff044c2c245232f198c135637
+        run: |
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output task.tar.gz \
+            "https://github.com/go-task/task/releases/download/${TASK_VERSION}/task_darwin_arm64.tar.gz"
+          echo "${TASK_SHA256}  task.tar.gz" | shasum -a 256 --check -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf task.tar.gz -C "${RUNNER_TEMP}/bin" task
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+          rm task.tar.gz
+      - name: Set up the repository's tools and dependencies
+        uses: ./.github/actions/setup
+      - name: Check the template's files
+        run: python3 .tooling/template/check_drift.py
+      - name: Run the local gate suite
+        run: task ci

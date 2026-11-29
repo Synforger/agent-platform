@@ -1,0 +1,6 @@
+# The oldest versions of the host tools this repository is checked with. `task doctor` compares the machine
+# with them, and `task lint:versions` compares pyproject.toml's `requires-python` with `python`.
+
+bash:   ">=3.2"      # the template's check scripts
+git:    ">=2.40"     # host
+python: ">=3.11"     # bin/platform reads the manifests with tomllib
