@@ -127,14 +127,15 @@ def _records(direction: str, is_plan: bool, manifest: Manifest, platform: Platfo
 
 
 def _report(run, name: str) -> int:
-    """Run a cutover or rollback, print its lines, and turn a failed step into exit status 1."""
+    """Run a cutover or rollback, print its lines, and turn a failed step or a line saying `failed` into exit status 1."""
     try:
-        for line in run():
-            print(line)
+        lines = run()
     except cutover_step.CutoverError as error:
         print(f"{name} stopped: {error} (run it again to resume, or `platform rollback`)", file=sys.stderr)
         return 1
-    return 0
+    for line in lines:
+        print(line)
+    return 1 if any(line.startswith("failed ") for line in lines) else 0
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """The update's lock: whatever updates the platform, restarts its services or writes the update's record holds it.
 
-Taken by update.py (`platform update` and `platform reload`) and by records/sharing.py.
+Taken by update.py (`platform update` and `platform reload`), by records/sharing.py and by cutover.py (the end of
+`platform rollback`).
 """
 import fcntl
 from contextlib import contextmanager

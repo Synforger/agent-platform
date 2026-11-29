@@ -23,7 +23,7 @@ from agent_platform._common import launchd
 from agent_platform.core import claude_code, processes
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
-from agent_platform.update import record as update_record
+from agent_platform.update import lock as update_lock, record as update_record
 
 PLAN_FILE = "config/platform/cutover.toml"
 RECORD_FILE = "state/platform/cutover.json"
@@ -157,7 +157,11 @@ def cutover(manifest: Manifest, platform: Platform, *, launchctl: str = "launchc
 
 def rollback(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
     """Undo every recorded step, newest first, then take out the services installed outside the steps; return one line
-    per thing undone."""
+    per thing undone.
+
+    The services are taken out holding the update's lock. While an update runs none is, and a line starting `failed`
+    says so; running the rollback again takes them out.
+    """
     record = _load_record(platform)
     lines = []
     while record:
@@ -166,7 +170,11 @@ def rollback(manifest: Manifest, platform: Platform, *, launchctl: str = "launch
         record.pop()
         _save_record(platform, record)
         lines.append(f"undone  {entry['id']}")
-    return lines + _remove_installed_services(manifest, platform, launchctl)
+    try:
+        with update_lock.hold(platform):
+            return lines + _remove_installed_services(manifest, platform, launchctl)
+    except update_lock.UpdateRunningError:
+        return lines + ["failed  another update is running; run rollback again in a minute"]
 
 
 def _remove_installed_services(manifest: Manifest, platform: Platform, launchctl: str) -> list[str]:

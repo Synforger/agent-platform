@@ -1,5 +1,6 @@
 """Switch a made-up home over to a made-up platform, back again, and resume a cutover that stopped."""
 import dataclasses
+import fcntl
 import json
 import os
 import sys
@@ -7,11 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from agent_platform import __main__ as command
 from agent_platform.build import build
 from agent_platform.cutover import cutover
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
 from agent_platform.update import record as update_record
+from agent_platform.update.lock import LOCK_FILE
 
 from conftest import git
 
@@ -448,3 +451,28 @@ def test_a_resumed_rollback_leaves_the_plist_from_before_the_platform(replaced: 
     assert lines[-1] == "undone  install:com.example.added"
     assert (platform.home / "Library/LaunchAgents/com.example.old.plist").read_text() == "before the platform\n"
     assert not installed.exists()
+
+
+def test_rollback_takes_no_service_out_while_an_update_runs(
+        made_up: tuple[Path, Platform], switched: tuple[Platform, object, Path], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    manifest_dir, _ = made_up
+    platform, manifest, fake = switched
+    cutover.cutover(manifest, platform, launchctl=str(fake))
+    _, installed = _install_outside_the_steps(manifest, platform, "com.example.added")
+    update_record.save(platform, {"repos": {}, "services": {"com.example.added": {"state": "installed"}}})
+    monkeypatch.setenv("PLATFORM_LAUNCHCTL", str(fake))
+    argv = ["--root", str(platform.root), "--home", str(platform.home), "--manifest", str(manifest_dir), "rollback"]
+    with (platform.root / LOCK_FILE).open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert command.main(argv) == 1
+
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-1] == "failed  another update is running; run rollback again in a minute"
+    assert "undone  move:~/body" in printed
+    assert installed.is_file() and (platform.home.parent / "launchd/com.example.added").exists()
+    assert "com.example.added" in update_record.load(platform)["services"]
+
+    assert command.main(argv) == 0
+    assert capsys.readouterr().out.splitlines() == ["undone  install:com.example.added"]
+    assert not installed.exists() and update_record.load(platform)["services"] == {}
