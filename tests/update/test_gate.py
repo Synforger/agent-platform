@@ -219,6 +219,20 @@ def test_check_runs_are_read_as_one_answer() -> None:
     assert summarize({"check_runs": [{"name": "x", "status": "completed", "conclusion": "cancelled"}]})[0] == ci_state.RED
 
 
+def test_only_the_newest_run_of_each_name_decides() -> None:
+    summarize = ci_state.summarize
+    cancelled = {"id": 1, "name": "gates", "status": "completed", "conclusion": "cancelled"}
+    passed = {"id": 3, "name": "gates", "status": "completed", "conclusion": "success"}
+    assert summarize({"check_runs": [cancelled, passed]}) == (ci_state.GREEN, "Actions green (1 runs)")
+    assert summarize({"check_runs": [passed, cancelled]})[0] == ci_state.GREEN
+    failed_later = {"id": 5, "name": "gates", "status": "completed", "conclusion": "failure"}
+    assert summarize({"check_runs": [passed, failed_later]}) == (ci_state.RED, "Actions failed: gates")
+    running_later = {"id": 4, "name": "gates", "status": "in_progress"}
+    assert summarize({"check_runs": [cancelled, running_later]})[0] == ci_state.PENDING
+    other_failed = {"id": 2, "name": "choices", "status": "completed", "conclusion": "failure"}
+    assert summarize({"check_runs": [cancelled, other_failed, passed]}) == (ci_state.RED, "Actions failed: choices")
+
+
 @pytest.mark.parametrize("url, name", [("git@github.com:Synforger/guard-dispatcher.git", "Synforger/guard-dispatcher"),
                                        ("https://github.com/Synforger/manifest", "Synforger/manifest"),
                                        ("file:///tmp/x.git", None)])
