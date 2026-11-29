@@ -177,9 +177,9 @@ def _trust(platform: Platform) -> list[str]:
 
 def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[str]:
     """Services the cutover started that are not loaded, not running, or keep exiting and starting again, and services
-    declared after the cutover that nothing has installed (update reloads only what is installed)."""
+    declared after the cutover that are not installed."""
     done = cutover.done_steps(platform)
-    switched = any(step.startswith("start:") for step in done)
+    switched = service_reload.is_switched_over(done)
     # A service whose reload waits for a person is named once, by _updates, with both names and the command to run.
     waiting = {label for label, entry in update_record.load(platform).get("services", {}).items()
                if entry.get("state") == service_reload.WAITING}
@@ -194,7 +194,7 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
         if f"start:{service.label}" not in done:
             if switched and not platform.in_home(f"Library/LaunchAgents/{service.label}.plist").is_file():
                 problems.append(f"service declared but never installed: {service.label} "
-                                f"(platform build, then platform cutover installs and starts it)")
+                                f"(`platform reload {service.label}` in front of the Mac installs and starts it)")
             continue
         shown = subprocess.run([launchctl, "print", f"{launchd.domain()}/{service.label}"],
                                capture_output=True, text=True)

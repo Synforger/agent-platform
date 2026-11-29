@@ -226,14 +226,14 @@ def test_a_service_declaring_no_launcher_but_started_through_it_is_named(
 
 def test_a_service_declared_after_the_cutover_and_never_installed_is_named(
         switched: tuple[object, Platform, Path]) -> None:
-    # update reloads only installed plists, so a service added to services.toml after the switch-over is nobody's.
+    # A service added to services.toml after the switch-over is none of the cutover's started ones.
     manifest, platform, fake = switched
     added = dataclasses.replace(manifest.services[0], label="com.example.added")
     manifest = dataclasses.replace(manifest, services=manifest.services + (added,))
 
     assert check._services(manifest, platform, str(fake)) == [
         "service declared but never installed: com.example.added "
-        "(platform build, then platform cutover installs and starts it)"]
+        "(`platform reload com.example.added` in front of the Mac installs and starts it)"]
 
     installed = platform.in_home("Library/LaunchAgents/com.example.added.plist")
     installed.parent.mkdir(parents=True, exist_ok=True)

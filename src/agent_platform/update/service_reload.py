@@ -1,9 +1,11 @@
-"""Bring each service's installed plist in line with its declaration, reloading only the services whose plist differs.
+"""Install each declared service's plist, and reload the services whose installed plist differs from the declaration.
 
 Called by `platform update` at the end of every run, and by `platform reload` for a service that update leaves to a
-person. A service whose plist is the same is not touched. One whose program (the name macOS judges permissions by)
-changed, one that is the job running update itself, and one whose `hold_restart` says it is busy are left, and
-what was done or left is kept per label in the record's `services` part, where `platform check` reads it.
+person. A service whose plist is the same is not touched. On a switched-over machine update installs and starts a
+service that has no plist yet, unless it is stopped on purpose or declares `launcher = false`. An installed one whose
+program (the name macOS judges permissions by) changed, one that is the job running update itself, and one whose
+`hold_restart` says it is busy are left. What was done or left is kept per label in the record's `services` part,
+where `platform check` reads it.
 """
 import hashlib
 import os
@@ -17,11 +19,13 @@ from agent_platform.build import build
 from agent_platform.build._internal import render
 from agent_platform.core.manifest import Manifest, ServiceEntry
 from agent_platform.core.platform import Platform
+from agent_platform.cutover import cutover
 from agent_platform.update._internal import busy, service_plan, steps
 
 WAITING = "waiting"
 HELD = "held"
 RELOADED = "reloaded"
+INSTALLED = "installed"
 FAILED = "failed"
 # The record's key for a service whose installed plist still has to be loaded; kept while it waits or is held.
 OWES_LOAD = "owes_load"
@@ -30,14 +34,15 @@ OWES_LOAD = "owes_load"
 ALIGNED = "aligned"
 # The record's key for a held or waiting reload whose line already said that it would drop a change made by hand.
 DROPS_HAND_EDIT = "drops_hand_edit"
-# A reload that fails is tried again on the next runs, since the cause may have been the moment. After this many
-# failures for the same plist it waits for the declaration to change: every attempt takes the service down.
+# An install or a reload that fails is tried again on the next runs, since the cause may have been the moment. After
+# this many failures for the same plist it waits for the declaration to change: every attempt to reload takes the
+# service down.
 RELOAD_ATTEMPTS_ALLOWED = 3
 
 
 def reload_services(manifest: Manifest, platform: Platform, state: dict[str, dict], *, launchctl: str, uv: str,
                     waits: launchd.Waits) -> tuple[list[str], int]:
-    """Reconcile every declared service that has an installed plist; return the lines of what was done and the failures.
+    """Install or reconcile every declared service that update may; return the lines of what was done and the failures.
 
     `state` is the record's `services` part and is updated in place.
     """
@@ -56,7 +61,8 @@ def reload_services(manifest: Manifest, platform: Platform, state: dict[str, dic
 
 def reload_labels(labels: list[str], manifest: Manifest, platform: Platform, state: dict[str, dict], *,
                   launchctl: str, uv: str, waits: launchd.Waits) -> tuple[list[str], int]:
-    """Reload the named services now, whatever update would have left to a person (a new program name, a busy tool)."""
+    """Reload the named services now, installing one that has no plist, whatever update would have left to a person
+    (a new program name, a busy tool, `launcher = false`)."""
     by_label = {service.label: service for service in manifest.services}
     lines: list[str] = []
     failures = 0
@@ -70,6 +76,11 @@ def reload_labels(labels: list[str], manifest: Manifest, platform: Platform, sta
         lines += done or [f"same    {label}: the installed plist is what the declaration makes"]
         failures += failed
     return lines, failures
+
+
+def is_switched_over(done_steps: set[str]) -> bool:
+    """Whether a switch-over has started services on this machine, from the ids of the steps it has done."""
+    return any(step.startswith("start:") for step in done_steps)
 
 
 def hand_edited(manifest: Manifest, platform: Platform, state: dict[str, dict]) -> list[str]:
@@ -90,16 +101,24 @@ def hand_edited(manifest: Manifest, platform: Platform, state: dict[str, dict]) 
 
 def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Platform, state: dict[str, dict], *,
                        launchctl: str, uv: str, waits: launchd.Waits, force: bool) -> tuple[list[str], int]:
-    """One service: make its plist, compare it with the installed one, and reload, leave or record the result."""
+    """One service: make its plist and install it, or compare it with the installed one and reload, leave or record."""
     label = service.label
     installed_path = platform.in_home(f"Library/LaunchAgents/{label}.plist")
-    if not installed_path.is_file():
+    is_missing = not installed_path.is_file()
+    if is_missing and force and service.stopped:
         state.pop(label, None)
-        return ([f"failed  {label}: no installed plist (platform cutover installs it)"], 1) if force else ([], 0)
+        return [f"failed  {label}: not installed, since it is declared stopped ({service.stopped})"], 1
+    if is_missing and not force and not _update_installs(service, platform):
+        # A failed `platform reload` of it stays recorded, so check goes on saying why it is not installed.
+        if service.stopped or state.get(label, {}).get("state") != FAILED:
+            state.pop(label, None)
+        return [], 0
     try:
         desired_bytes = build.stage_service(service, manifest, platform, uv).read_bytes()
     except (render.RenderError, OSError) as error:
         return [f"failed  {label}: plist not made: {error}"], 1
+    if is_missing:
+        return _install(service, installed_path, desired_bytes, state, launchctl=launchctl, waits=waits, force=force)
     installed_bytes = installed_path.read_bytes()
     desired = plistlib.loads(desired_bytes)
     installed = _parse(installed_bytes)
@@ -113,11 +132,10 @@ def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Plat
     owes_load = not service.stopped and (bool(earlier.get(OWES_LOAD)) or (failed_before and not loaded))
     difference = service_plan.compare(installed, desired)
     if difference == service_plan.SAME and not owes_load and not (force and failed_before):
-        kept = earlier if earlier.get("state") == RELOADED else {}
+        kept = earlier if earlier.get("state") in (RELOADED, INSTALLED) else {}
         state[label] = {**kept, ALIGNED: service_plan.content_key(desired)}
         return [], 0
-    if (earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
-            and earlier.get("attempts", 0) >= RELOAD_ATTEMPTS_ALLOWED and not force):
+    if _is_given_up(earlier, digest) and not force:
         return [], 0
     aligned = earlier.get(ALIGNED, "")
     drops_edit = service_plan.drops_hand_edit(installed, desired, aligned)
@@ -141,6 +159,69 @@ def _reconcile_service(service: ServiceEntry, manifest: Manifest, platform: Plat
             line += " (dropped a change made by hand to the installed plist)"
     state[label] = {**entry, **carried}
     return [line], failed
+
+
+def _update_installs(service: ServiceEntry, platform: Platform) -> bool:
+    """Whether update installs this service itself when it has no plist.
+
+    macOS has already answered for the launcher's name, so nobody has to be in front of the Mac; a service with
+    `launcher = false` asks in its own name. Before a switch-over the home is left as it is.
+    """
+    return service.launcher and not service.stopped and is_switched_over(cutover.done_steps(platform))
+
+
+def _install(service: ServiceEntry, installed_path: Path, desired_bytes: bytes, state: dict[str, dict], *,
+             launchctl: str, waits: launchd.Waits, force: bool) -> tuple[list[str], int]:
+    """Put in the plist of a service that has none, load it and watch it; on a failure leave nothing installed.
+
+    `hold_restart` is not asked: there is no run of the service to cut short.
+    """
+    label = service.label
+    digest = hashlib.sha256(desired_bytes).hexdigest()
+    earlier = state.get(label, {})
+    if _is_given_up(earlier, digest) and not force:
+        return [], 0
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    was_loaded = launchd.is_loaded(launchctl, label)
+    step = "bootout"
+    try:
+        # launchd may hold the label although no plist is installed; only a person's reload takes that out.
+        if was_loaded and force:
+            launchd.bootout(launchctl, label, wait_s=waits.stop_s, look_s=waits.look_s)
+            was_loaded = False
+        step = "install"
+        installed_path.parent.mkdir(parents=True, exist_ok=True)
+        _replace(installed_path, desired_bytes)
+        step = "bootstrap"
+        launchd.bootstrap(launchctl, installed_path)
+        step = "start"
+        _watch_start(service, launchctl, waits)
+    except (launchd.LaunchdError, OSError) as error:
+        # From bootstrap on launchd may hold this plist. What it held before is not this run's to take out.
+        may_be_loaded = step in ("bootstrap", "start") and not was_loaded
+        note = _remove_install(label, installed_path, may_be_loaded=may_be_loaded, launchctl=launchctl, waits=waits)
+        message = f"{step}: {error}{note}"
+        state[label] = _failed_entry(message, digest, earlier, now)
+        return [f"failed  {label}: {message}"], 1
+    state[label] = {"state": INSTALLED, "at": now,
+                    ALIGNED: service_plan.content_key(plistlib.loads(desired_bytes))}
+    return [f"install  {label}"], 0
+
+
+def _remove_install(label: str, installed_path: Path, *, may_be_loaded: bool, launchctl: str,
+                    waits: launchd.Waits) -> str:
+    """Undo a failed install: take the service out and remove its plist; return what to add to the failure message."""
+    note = ""
+    if may_be_loaded:
+        try:
+            launchd.bootout(launchctl, label, wait_s=waits.stop_s, look_s=waits.look_s)
+        except (launchd.LaunchdError, OSError) as error:
+            note = f" (and it could not be taken out of launchd: {error})"
+    try:
+        installed_path.unlink(missing_ok=True)
+    except OSError as error:
+        return f"{note} (and the plist could not be removed: {error})"
+    return note or " (nothing is left installed)"
 
 
 def _left_for_later(service: ServiceEntry, manifest: Manifest, platform: Platform, difference: str,
@@ -209,20 +290,14 @@ def _reload(service: ServiceEntry, installed_path: Path, desired_bytes: bytes, i
             step = "bootstrap"
             launchd.bootstrap(launchctl, installed_path)
             step = "start"
-            if service.keep_alive:
-                launchd.wait_until_running(launchctl, label, waits)
-            elif not launchd.is_loaded(launchctl, label):
-                raise launchd.LaunchdError("not loaded after bootstrap")
+            _watch_start(service, launchctl, waits)
     except (launchd.LaunchdError, OSError) as error:
         # A keep_alive service that dies stays loaded, so from bootstrap on what launchd holds may be the new plist.
         new_may_be_loaded = owes_load or step in ("bootstrap", "start")
         note, is_back = _put_back(service, installed_path, installed_bytes, load_it=load_it,
                                   new_may_be_loaded=new_may_be_loaded, launchctl=launchctl, waits=waits)
         message = f"{step}: {error}{note}"
-        same = earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
-        entry = {"state": FAILED, "error": message, "desired_sha": digest,
-                 "attempts": earlier.get("attempts", 0) + 1 if same else 1,
-                 "since": earlier["since"] if same else now}
+        entry = _failed_entry(message, digest, earlier, now)
         if not is_back:
             entry[OWES_LOAD] = True
         return entry, f"failed  {label}: {message}", 1
@@ -249,6 +324,28 @@ def _put_back(service: ServiceEntry, installed_path: Path, installed_bytes: byte
         except launchd.LaunchdError as error:
             return f" (the old plist is back, but the service does not run with it: {error})", True
     return " (the old plist is back)", True
+
+
+def _watch_start(service: ServiceEntry, launchctl: str, waits: launchd.Waits) -> None:
+    """Return once a service just loaded is as it should be: one that keeps running runs, another is listed."""
+    if service.keep_alive:
+        launchd.wait_until_running(launchctl, service.label, waits)
+    elif not launchd.is_loaded(launchctl, service.label):
+        raise launchd.LaunchdError("not loaded after bootstrap")
+
+
+def _is_given_up(earlier: dict, digest: str) -> bool:
+    """Whether this very plist has failed as often as it is tried."""
+    return (earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
+            and earlier.get("attempts", 0) >= RELOAD_ATTEMPTS_ALLOWED)
+
+
+def _failed_entry(message: str, digest: str, earlier: dict, now: str) -> dict:
+    """The record of a failed attempt, counted and dated from the first failure of the same plist."""
+    same = earlier.get("state") == FAILED and earlier.get("desired_sha") == digest
+    return {"state": FAILED, "error": message, "desired_sha": digest,
+            "attempts": earlier.get("attempts", 0) + 1 if same else 1,
+            "since": earlier["since"] if same else now}
 
 
 def _replace(path: Path, content: bytes) -> None:

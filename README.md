@@ -83,8 +83,8 @@ bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
 bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
 bin/platform rollback           # undo every switch-over step done so far
-bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, reload the services whose plist changed, and cut logs past 5 MB
-bin/platform reload <label>...  # reload services now, such as one whose program name changed
+bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, install and reload the services as declared, and cut logs past 5 MB
+bin/platform reload <label>...  # reload or install services now, such as one whose program name changed
 bin/platform records share      # make two accounts' conversation records one folder (unshare takes it back, --plan only prints)
 ```
 
@@ -204,7 +204,11 @@ What was held back, and why, is in `update.json` under `held_back`. A check that
 
 ### Resident services' plists
 
-At the end of each run `update` makes every service's plist again from the manifest files as they are then (a repository pulled in this run may be the manifest itself) and compares it with the one installed in `~/Library/LaunchAgents/`, as parsed contents rather than bytes. A service whose plist is the same is not touched, so running it again changes nothing. A service without an installed plist is the cutover's: `platform check` names one declared after the switch-over that nothing has installed, and `platform cutover` run again installs and starts it. For one that differs:
+At the end of each run `update` makes every service's plist again from the manifest files as they are then (a repository pulled in this run may be the manifest itself) and compares it with the one installed in `~/Library/LaunchAgents/`, as parsed contents rather than bytes. A service whose plist is the same is not touched, so running it again changes nothing.
+
+On a machine that has switched over, a declared service without an installed plist, such as one added to the machine's `services.toml`, is installed and started: its plist is put in `~/Library/LaunchAgents/`, loaded with `bootstrap`, and a service that keeps running is watched like a restart is. One that runs every so many seconds runs once as it is loaded. `hold_restart` is not asked, since nothing is running yet. A line `install  <label>` says so. If any of that fails, the service is taken out again when this run loaded it and the plist is removed, and the same plist is tried on three runs, then left until the declaration changes. Two kinds are not installed by `update`: one declared `stopped`, and one with `launcher = false`, since macOS asks for its permissions in its own name and the answer needs someone in front of the Mac. `platform check` names a service that is declared and not installed, and `platform reload <label>` installs and starts it.
+
+For an installed plist that differs:
 
 1. If its program, the first word of `ProgramArguments` (the launcher, or the program of a service with `launcher = false`), is not the one installed, it is left: macOS asks for permissions in that name, and the answer needs someone in front of the Mac. The same goes for the job that runs `update` itself, which would end its own run when taken out. `platform check` names each, with the days it has waited, and `platform reload <label>` does it by hand.
 2. If the service's `hold_restart` (or its repository's) says busy, it is left until a later run.
@@ -213,11 +217,13 @@ At the end of each run `update` makes every service's plist again from the manif
 
 A service a machine declares in place of the product's (`replaces`) is handled the same way, since the manifest already holds it instead. A service that runs every so many seconds runs once when it is loaded again. The plist is a copy of the declaration: a key written into the installed file by hand is replaced. The record keeps what each installed plist was when it last matched its declaration, so `platform check` names a change made by hand as a problem before a reload drops it, a held or waiting line says it will be dropped, and a reload that dropped one says so. The reload itself goes ahead as before. A service update has not yet seen in line with its declaration has nothing to compare with, and is not named.
 
-What happened to each service (reloaded, held, waiting, failed) is kept in `update.json` under `services`; `platform check` prints waiting and failed ones as problems and held ones as lines to read.
+What happened to each service (installed, reloaded, held, waiting, failed) is kept in `update.json` under `services`; `platform check` prints waiting and failed ones as problems and held ones as lines to read.
 
 ```sh
-bin/platform reload com.example.tool   # reload now, whatever update leaves to a person; run it in front of the Mac
+bin/platform reload com.example.tool   # reload or install now, whatever update leaves to a person; run it in front of the Mac
 ```
+
+`reload` of a service that has no installed plist installs it and starts it. If launchd holds the label although no plist is installed, `reload` takes it out first; `update` records a failure instead.
 
 ### Logs
 
@@ -229,7 +235,7 @@ macOS asks for a permission (screen recording, files, the microphone, ...) in th
 
 So launchd starts every service through one small program, `state/platform/launcher/agent-platform`, which runs the service as its child and stays its parent. Each permission is granted once to `agent-platform`, whichever tool or Python asks. `build` compiles it with `clang` (`xcode-select --install`) and signs it, and leaves it as it is while `launcher.c` does not change: a new binary would need every permission granted again, which is also why it sits in `state/` rather than `envs/`. `check` names a service that a machine still starts without it.
 
-A service that holds a permission of its own, such as Full Disk Access given to its binary alone, declares `launcher = false` and is started directly: under the launcher, macOS would judge it by the launcher's permissions, and giving it that permission there would hand it to every terminal as well. `check` then names that service if a machine starts it through the launcher.
+A service that holds a permission of its own, such as Full Disk Access given to its binary alone, declares `launcher = false` and is started directly: under the launcher, macOS would judge it by the launcher's permissions, and giving it that permission there would hand it to every terminal as well. `check` then names that service if a machine starts it through the launcher. `update` does not install such a service: `platform reload <label>`, run in front of the Mac, does.
 
 ```toml
 [[service]]
@@ -253,7 +259,7 @@ process_type = "Interactive"
 
 ## Stopped on purpose
 
-A service declared with `stopped = "reason"` stays declared while this machine keeps it out of launchd. `platform check` prints the reason as a line to read instead of `service not loaded`, and names it as a problem if it is loaded, such as after a login (launchd loads what is in `~/Library/LaunchAgents/` then). `update`, `reload` and `cutover` do not load or restart it. Writing the field does not take a running service out: do that with `launchctl bootout`. To end the stop, remove the line and load the service with `launchctl bootstrap`.
+A service declared with `stopped = "reason"` stays declared while this machine keeps it out of launchd. `platform check` prints the reason as a line to read instead of `service not loaded`, and names it as a problem if it is loaded, such as after a login (launchd loads what is in `~/Library/LaunchAgents/` then). `update`, `reload` and `cutover` do not load or restart it, and `update` and `reload` do not install it. Writing the field does not take a running service out: do that with `launchctl bootout`. To end the stop, remove the line and load the service with `launchctl bootstrap`; one that has no installed plist is installed as any newly declared service is.
 
 ## Openings through Tailscale
 

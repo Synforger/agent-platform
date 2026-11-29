@@ -7,11 +7,11 @@ finished (a failed step, or a restart held while the tool says it is busy) is ke
 and done on the next run, even when no new commit has arrived. The record also keeps the commit the steps were
 last owed for (`applied`), so a checkout someone pulled by hand still gets the sync, prepare and restart its move
 needs on the next run. At the end of each run the plists of the resident
-services are made again from the declaration, and the services whose installed plist differs are reloaded
-(service_reload.py). A repository can also ask for more before a new head is taken: GitHub's Actions green on it
-(`require_ci`), commands that pass in a fresh checkout of it (`verify`), and an `activate` command after the move that
-puts the checkout back if it fails; a machine can stand a repository still with `freeze`. What was held back, and why,
-is in the record.
+services are made again from the declaration, the services that have none installed yet are installed and started, and
+those whose installed plist differs are reloaded (service_reload.py). A repository can also ask for more before a new
+head is taken: GitHub's Actions green on it (`require_ci`), commands that pass in a fresh checkout of it (`verify`),
+and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
+still with `freeze`. What was held back, and why, is in the record.
 """
 import fcntl
 import shutil
@@ -63,8 +63,8 @@ class FetchError(UpdateError):
 
 def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl", gh: str = "gh",
            reload_manifest: Callable[[], Manifest] | None = None) -> tuple[list[str], int]:
-    """Update every repository marked `auto_update`, reload the services whose plist changed, then cut the services'
-    logs that grew too large; return the lines and the failures.
+    """Update every repository marked `auto_update`, install the services newly declared and reload those whose plist
+    changed, then cut the services' logs that grew too large; return the lines and the failures.
 
     A repository with nothing to do adds no line. Only one update runs at a time on a platform. `reload_manifest` reads
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
@@ -91,7 +91,7 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
 
 def reload_services(labels: list[str], manifest: Manifest, platform: Platform, *,
                     launchctl: str = "launchctl") -> tuple[list[str], int]:
-    """Reload the named services now (`platform reload`), whatever `update` would have left to a person."""
+    """Reload or install the named services now (`platform reload`), whatever `update` would have left to a person."""
     lock_path = platform.root / LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("w") as lock:
@@ -158,7 +158,7 @@ def _count_fetch_failure(entry: dict, earlier: dict, error: FetchError, now: str
 def _reload_services(manifest: Manifest, platform: Platform, services: dict[str, dict],
                      reload_manifest: Callable[[], Manifest] | None, *, launchctl: str,
                      uv: str) -> tuple[list[str], int]:
-    """Reload the services whose installed plist differs from the declaration as the manifest files say it now."""
+    """Install and reload the services as the manifest files declare them now."""
     try:
         current = reload_manifest() if reload_manifest else manifest
     except (OSError, ValueError, KeyError, TypeError) as error:
