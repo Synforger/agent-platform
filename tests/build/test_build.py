@@ -103,6 +103,20 @@ def test_a_persons_service_replaces_a_product_one(made_up: tuple[Path, Platform]
     assert (platform.root / "cache/tool/old").is_dir() and (platform.root / "state/tool/logs").is_dir()
 
 
+def test_a_persons_service_labelled_like_a_product_one_adds_to_it(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    (platform.root / "config/platform/services.toml").write_text(
+        '[[service]]\nlabel = "com.example.tool"\n\n'
+        '[[service.tailscale]]\nmode = "serve"\nport = 443\ntarget = "http://127.0.0.1:1"\n')
+    manifest = load(manifest_dir, platform.root / "config/platform")
+
+    tool = next(service for service in manifest.services if service.label == "com.example.tool")
+    assert [service.label for service in manifest.services].count("com.example.tool") == 1
+    assert tool.program == ("{env}/bin/tool", "serve")
+    assert [(opening.port, opening.path, opening.target) for opening in tool.tailscale] == [
+        (443, "/", "http://127.0.0.1:1")]
+
+
 def test_build_makes_service_folders_only_in_a_roles_folder(made_up: tuple[Path, Platform]) -> None:
     manifest_dir, platform = made_up
     (platform.root / "config/platform/services.toml").write_text(

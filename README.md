@@ -144,6 +144,18 @@ replaces = "com.claudepwa.backend"
 ...
 ```
 
+An entry labelled like a product service, without `replaces`, adds to that service on that machine instead: its fields are laid over the product's, the way a same-named entry in `repos.toml` adds to a product repository. It is the place for what only that machine has, such as the [Tailscale openings](#openings-through-tailscale) it has to a product service:
+
+```toml
+[[service]]
+label = "com.claudepwa.backend"
+
+[[service.tailscale]]
+mode = "serve"
+port = 443
+target = "http://127.0.0.1:8766"
+```
+
 A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
 
 ## Keeping every machine up to date
