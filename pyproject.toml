@@ -3,6 +3,7 @@ name = "agent-platform"
 version = "0.1.0"
 description = "One folder for an agent's tools, body, settings and state, built from a manifest."
 requires-python = ">=3.11"
+license = "MIT"
 dependencies = []
 
 [dependency-groups]
