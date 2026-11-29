@@ -12,8 +12,11 @@ install it.
 
 ## Current state
 
-This repository bundles no third-party code, and `pyproject.toml` declares
-no run-time dependency (`dependencies = []`). pytest is a development
+<!-- generated:start -->
+This project has no run-time dependencies.
+<!-- generated:end -->
+
+This repository bundles no third-party code. pytest is a development
 dependency for the tests and is not part of what a platform runs.
 
 The programs listed under Requirements in `README.md` (such as git, uv and
@@ -23,11 +26,11 @@ carries its own license and notices.
 
 ## Regeneration
 
-If a run-time dependency is ever added, run
+When the dependencies change, run
 
 ```
 task gen-notices
 ```
 
-and commit the generated table here. With no run-time dependency the task
-writes nothing and says so.
+and commit the diff. It writes only between the two `generated` lines
+above; the rest of this file is written by hand.

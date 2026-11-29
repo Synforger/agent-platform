@@ -5,10 +5,11 @@ name: CI
 # a trigger to run the same `task ci` on pull requests, so external
 # contributors get a status check without owning the guard machinery.
 #
-# This repository's own copy of the template's workflow, kept apart for one
-# difference: the gates run on macOS, since the tests compile and sign the
-# launcher with clang and codesign. What the gates need installed goes into
-# .github/actions/setup/action.yml.
+# Distributed by the template: change it in the template repository. What a
+# repository needs installed goes into .github/actions/setup/action.yml, and the
+# runner of the gates into .tooling/repo/repo-choices.yaml. The job that reads
+# that choice checks out nothing else, so it reads the line with shell in place;
+# `task pr:create` reads `base_branch` the same way.
 #
 # Visibility guard: public-repo runner minutes are free; on a private
 # repository this workflow refuses to run so it can never consume the
@@ -26,9 +27,37 @@ permissions:
   contents: read
 
 jobs:
-  gates:
+  # `runs-on` is decided before a job starts, so a job of its own reads the repository's choice.
+  choices:
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ci_runner: ${{ steps.read.outputs.ci_runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: .tooling/repo/repo-choices.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Read the runner of the gates
+        id: read
+        run: |
+          file=.tooling/repo/repo-choices.yaml
+          runner=ubuntu-latest
+          if line="$(grep '^ci_runner:' "${file}" 2>/dev/null)"; then
+            runner="$(printf '%s\n' "${line}" \
+              | sed -nE "s/^ci_runner:[[:space:]]*[\"']?([A-Za-z0-9._-]+)[\"']?[[:space:]]*(#.*)?$/\1/p")"
+            case "${runner}" in
+              ''|*[[:space:]]*) echo "::error file=${file}::ci_runner is not one runner label: ${line}"; exit 1 ;;
+            esac
+          fi
+          echo "ci_runner=${runner}" >> "${GITHUB_OUTPUT}"
+
+  gates:
+    needs: choices
+    if: ${{ !github.event.repository.private }}
+    runs-on: ${{ needs.choices.outputs.ci_runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -39,11 +68,25 @@ jobs:
       - name: Install go-task
         env:
           TASK_VERSION: v3.54.0
-          TASK_SHA256: 12a69fcf37bb8d5bc9150c44f9a936775b73e59ff044c2c245232f198c135637
         run: |
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-X64)
+              platform=linux_amd64
+              checksum=680859dbb4d881a9c72d4d9a8f510825450849af8567deacd7302c01124416fb ;;
+            Linux-ARM64)
+              platform=linux_arm64
+              checksum=d7189d439d4a6058e39e1b2acd7c8b27acd4856691b408f23b242e4294e1df5b ;;
+            macOS-ARM64)
+              platform=darwin_arm64
+              checksum=12a69fcf37bb8d5bc9150c44f9a936775b73e59ff044c2c245232f198c135637 ;;
+            macOS-X64)
+              platform=darwin_amd64
+              checksum=0543b0844a725814c0412d3f4bed12873ce9ed0da207b15775f63a97d734aac0 ;;
+            *) echo "::error::no pinned go-task archive for a ${RUNNER_OS} ${RUNNER_ARCH} runner"; exit 1 ;;
+          esac
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output task.tar.gz \
-            "https://github.com/go-task/task/releases/download/${TASK_VERSION}/task_darwin_arm64.tar.gz"
-          echo "${TASK_SHA256}  task.tar.gz" | shasum -a 256 --check -
+            "https://github.com/go-task/task/releases/download/${TASK_VERSION}/task_${platform}.tar.gz"
+          echo "${checksum}  task.tar.gz" | shasum -a 256 --check -
           mkdir -p "${RUNNER_TEMP}/bin"
           tar -xzf task.tar.gz -C "${RUNNER_TEMP}/bin" task
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
