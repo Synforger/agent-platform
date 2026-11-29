@@ -23,7 +23,7 @@ This repository holds the list of what goes into that folder and the `platform` 
 - Python 3.11 or newer as `python3` on `PATH` (the Python that comes with macOS is older), also on the `PATH` of a launchd service: `/opt/homebrew/bin` or `/usr/local/bin`.
 - `git` and [uv](https://docs.astral.sh/uv/).
 - [Task](https://taskfile.dev/), Node.js and [pnpm](https://pnpm.io/), which `platform build` uses to build the client's screen.
-- For `platform update` to take new versions of the guard: the [GitHub CLI](https://cli.github.com/) signed in, and [bats](https://github.com/bats-core/bats-core).
+- For `platform update` to take new versions of the tools marked `require_ci` in `repos.toml`: the [GitHub CLI](https://cli.github.com/) signed in. The guard also needs [bats](https://github.com/bats-core/bats-core).
 
 Each tool the platform holds has requirements of its own; read its README.
 
@@ -94,7 +94,7 @@ bin/platform records share      # make two accounts' conversation records one fo
 
 - `layout.toml` — the top-level folders, the roles, and the entry points in the home that lead into the platform (links and commands)
 - `repos.toml` — which repository sits where, which branch the running copy follows, and which template it was made from
-- `services.toml` — the resident services, rendered into launchd plists
+- `services.toml` — the resident services, rendered into launchd plists, and the [openings Tailscale has to them](#openings-through-tailscale)
 
 ## Switching a machine over
 
@@ -242,6 +242,53 @@ process_type = "Interactive"
 ## Stopped on purpose
 
 A service declared with `stopped = "reason"` stays declared while this machine keeps it out of launchd. `platform check` prints the reason as a line to read instead of `service not loaded`, and names it as a problem if it is loaded, such as after a login (launchd loads what is in `~/Library/LaunchAgents/` then). `update`, `reload` and `cutover` do not load or restart it. Writing the field does not take a running service out: do that with `launchctl bootout`. To end the stop, remove the line and load the service with `launchctl bootstrap`.
+
+## Openings through Tailscale
+
+A port that Tailscale opens to the tailnet (`tailscale serve`) or to the internet (`tailscale funnel`) stays open until someone closes it, also after what answered it is gone. So each opening is declared in `services.toml` (the product's or the machine's): on the service that answers it, one `[[service.tailscale]]` table per path:
+
+```toml
+[[service]]
+label = "com.example.client"
+...
+
+[[service.tailscale]]
+mode = "serve"
+port = 443
+target = "http://127.0.0.1:8000"
+
+[[service.tailscale]]
+mode = "funnel"
+port = 8443
+path = "/hook"
+target = "http://127.0.0.1:8001/hook"
+```
+
+| field | value |
+|---|---|
+| `mode` | `"serve"` (the tailnet only) or `"funnel"` (the internet too) |
+| `port` | the port the outside connects to |
+| `path` | the path under that port; `"/"` when left out |
+| `target` | where the requests go, written as `tailscale serve status --json` shows it: the `Proxy` address of a web path, `tcp://<address>` (or `tls-terminated-tcp://<address>`) for a forwarded TCP port |
+
+`platform check` reads `tailscale serve status --json` (from `tailscale` on `PATH`, else the command inside `/Applications/Tailscale.app`), including a `serve` or `funnel` still running in a terminal, and compares all four fields. It names as a problem an opening that is open and declared nowhere, and a declared one that is not open. The closed openings of a service declared `stopped` are not counted; the line for its stop gives the reason. When it cannot tell what is open (an opening is declared and there is no command, the command fails, or its answer holds something the check does not read), it says so as a problem. A machine with no Tailscale and no declared opening gets no line.
+
+An opening answered by something that is not a service in these files, such as a server someone set up by hand, is declared at the top level of the same file, with the reason it is open. A table without a reason is refused:
+
+```toml
+[[tailscale]]
+mode = "serve"
+port = 443
+path = "/screen"
+target = "http://localhost:8002/screen"
+reason = "screen sharing, run by its own launchd job"
+```
+
+`platform check` prints each of these reasons as a line to read and compares the opening like any other: it is a problem when it is closed or differs in a field.
+
+Update before declaring: a `platform` from before these tables fails every command on a `[[service.tailscale]]` table, `update` included, so it cannot update itself past one (a top-level `[[tailscale]]` it silently ignores). Write the tables once the machine's `manifest/` checkout has this version.
+
+Nothing here opens or closes an opening: that is done with `tailscale` itself.
 
 ## One record folder for two accounts
 

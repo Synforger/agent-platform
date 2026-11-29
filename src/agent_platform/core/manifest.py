@@ -6,6 +6,10 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# The two ways Tailscale opens a port: to the tailnet only, or to the whole internet as well.
+TAILSCALE_MODES = ("serve", "funnel")
+HIGHEST_PORT = 65535
+
 
 @dataclass(frozen=True)
 class RepoEntry:
@@ -57,6 +61,33 @@ class CommandEntry:
 
 
 @dataclass(frozen=True)
+class TailscaleOpening:
+    """One path Tailscale opens on a port of this machine, and where it hands the requests."""
+
+    # "serve" (the tailnet only) or "funnel" (the internet too).
+    mode: str
+    # The port the outside connects to.
+    port: int
+    # Where the requests go, as `tailscale serve status` writes it (such as "http://127.0.0.1:8000").
+    target: str
+    path: str = "/"
+
+
+@dataclass(frozen=True)
+class OutsideOpening:
+    """An opening answered by something that is not a service declared here, with the reason it is open."""
+
+    opening: TailscaleOpening
+    reason: str
+
+    def __post_init__(self) -> None:
+        _check_opening("[[tailscale]]", self.opening)
+        if not self.reason.strip():
+            raise ValueError(f"[[tailscale]] port {self.opening.port} path {self.opening.path}: a reason is needed, "
+                             f"so that `platform check` can say why it is open")
+
+
+@dataclass(frozen=True)
 class ServiceEntry:
     """A resident service, rendered into a launchd plist."""
 
@@ -81,10 +112,15 @@ class ServiceEntry:
     # A reason: this machine keeps the service out of launchd on purpose. Nothing here loads or restarts it, and check
     # says the reason instead of naming it as down.
     stopped: str | None = None
+    # The openings Tailscale has to this service. `platform check` compares them with what is open; nothing here
+    # opens or closes one.
+    tailscale: tuple[TailscaleOpening, ...] = ()
 
     def __post_init__(self) -> None:
         if self.stopped is not None and not self.stopped.strip():
             raise ValueError(f"service {self.label}: stopped needs a reason, so that `platform check` can say why it is down")
+        for opening in self.tailscale:
+            _check_opening(f"service {self.label}: tailscale", opening)
 
 
 @dataclass(frozen=True)
@@ -98,6 +134,7 @@ class Manifest:
     links: tuple[LinkEntry, ...] = field(default_factory=tuple)
     commands: tuple[CommandEntry, ...] = field(default_factory=tuple)
     services: tuple[ServiceEntry, ...] = field(default_factory=tuple)
+    outside_openings: tuple[OutsideOpening, ...] = field(default_factory=tuple)
 
 
 def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
@@ -123,10 +160,36 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),
-        services=tuple(ServiceEntry(**{**entry, "program": tuple(entry["program"]),
-                                       "hold_restart": tuple(entry.get("hold_restart", ()))})
-                       for entry in services),
+        services=tuple(_service(entry) for entry in services),
+        outside_openings=tuple(_outside_opening(entry) for entry in _entries(
+            "tailscale", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")),
     )
+
+
+def _service(entry: dict) -> ServiceEntry:
+    """One `[[service]]` table, with its `[[service.tailscale]]` tables, as a ServiceEntry."""
+    openings = tuple(TailscaleOpening(**opening) for opening in entry.get("tailscale", ()))
+    return ServiceEntry(**{**entry, "program": tuple(entry["program"]),
+                           "hold_restart": tuple(entry.get("hold_restart", ())), "tailscale": openings})
+
+
+def _outside_opening(entry: dict) -> OutsideOpening:
+    """One top-level `[[tailscale]]` table as an OutsideOpening."""
+    fields = dict(entry)
+    reason = fields.pop("reason", "")
+    return OutsideOpening(TailscaleOpening(**fields), reason)
+
+
+def _check_opening(where: str, opening: TailscaleOpening) -> None:
+    """Refuse a declared opening that could not match an open one; `where` starts the message."""
+    if opening.mode not in TAILSCALE_MODES:
+        raise ValueError(f"{where} mode {opening.mode!r}, want one of {', '.join(TAILSCALE_MODES)}")
+    if type(opening.port) is not int or not 0 < opening.port <= HIGHEST_PORT:
+        raise ValueError(f"{where} port {opening.port!r}, want a number from 1 to {HIGHEST_PORT}")
+    if not opening.path.startswith("/"):
+        raise ValueError(f"{where} path {opening.path!r}, want one starting with /")
+    if not opening.target.strip():
+        raise ValueError(f"{where} target is empty")
 
 
 def _repo(entry: dict) -> RepoEntry:

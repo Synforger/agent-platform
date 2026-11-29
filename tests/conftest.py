@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_platform.check._internal import tailscale_status
 from agent_platform.core.platform import Platform
 
 LAYOUT = """
@@ -64,6 +65,13 @@ def remote(base: Path, name: str, branch: str, files: dict[str, str]) -> str:
     bare = base / f"{name}.git"
     git("clone", "-q", "--bare", str(work), str(bare))
     return f"file://{bare}"
+
+
+@pytest.fixture(autouse=True)
+def no_tailscale(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep every test off this machine's Tailscale: a check finds no command unless the test gives it one."""
+    monkeypatch.setattr(tailscale_status, "COMMAND_NAME", "no-tailscale-in-tests")
+    monkeypatch.setattr(tailscale_status, "APP_COMMAND", tmp_path / "no-tailscale-app")
 
 
 @pytest.fixture()
