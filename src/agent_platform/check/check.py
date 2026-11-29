@@ -176,10 +176,10 @@ def _trust(platform: Platform) -> list[str]:
 
 
 def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[str]:
-    """Services the cutover started that are not loaded, not running, or keep exiting and starting again, and services
-    declared after the cutover that nothing has installed (update reloads only what is installed)."""
+    """Services the cutover started, and any other installed on a switched-over machine, that are not loaded, not
+    running, or keep exiting and starting again; and services declared after the cutover that are not installed."""
     done = cutover.done_steps(platform)
-    switched = any(step.startswith("start:") for step in done)
+    switched = service_reload.is_switched_over(done)
     # A service whose reload waits for a person is named once, by _updates, with both names and the command to run.
     waiting = {label for label, entry in update_record.load(platform).get("services", {}).items()
                if entry.get("state") == service_reload.WAITING}
@@ -192,10 +192,12 @@ def _services(manifest: Manifest, platform: Platform, launchctl: str) -> list[st
                                 f"`stopped` from its declaration if the stop is over)")
             continue
         if f"start:{service.label}" not in done:
-            if switched and not platform.in_home(f"Library/LaunchAgents/{service.label}.plist").is_file():
+            if not switched:
+                continue
+            if not platform.in_home(f"Library/LaunchAgents/{service.label}.plist").is_file():
                 problems.append(f"service declared but never installed: {service.label} "
-                                f"(platform build, then platform cutover installs and starts it)")
-            continue
+                                f"(`platform reload {service.label}` in front of the Mac installs and starts it)")
+                continue
         shown = subprocess.run([launchctl, "print", f"{launchd.domain()}/{service.label}"],
                                capture_output=True, text=True)
         if shown.returncode != 0:
@@ -288,8 +290,8 @@ def _tool_checks(manifest: Manifest, platform: Platform) -> list[str]:
 
 
 def _updates(manifest: Manifest, platform: Platform) -> list[str]:
-    """What `platform update` recorded that needs someone: services it left to a person or failed to reload, fetches
-    failing, and a head that is red or does not work on this machine."""
+    """What `platform update` recorded that needs someone: services it left to a person or failed to install or
+    reload, fetches failing, and a head that is red or does not work on this machine."""
     paths = {repo.name: repo.path for repo in manifest.repos}
     return update_lines.problems(update_record.load(platform), paths, datetime.now().astimezone())
 

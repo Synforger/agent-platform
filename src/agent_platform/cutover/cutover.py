@@ -4,22 +4,26 @@ Called by `platform cutover` and `platform rollback`. The steps come from the pe
 <root>/config/platform/cutover.toml (what to move, copy and rewrite on that machine) and from what
 `platform build` staged (plists, commands, links). Every step that changes something records how to undo
 it in <root>/state/platform/cutover.json before the next step starts, so a stopped cutover resumes where it
-stopped and a rollback undoes exactly what was done, newest first.
+stopped and a rollback undoes exactly what was done, newest first. A rollback then takes out the services
+`platform update` or `platform reload` installed, which no step records.
 """
 import copy
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from agent_platform._common import launchd
 from agent_platform.core import claude_code, processes
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
+from agent_platform.update import lock as update_lock, record as update_record
 
 PLAN_FILE = "config/platform/cutover.toml"
 RECORD_FILE = "state/platform/cutover.json"
@@ -151,8 +155,13 @@ def cutover(manifest: Manifest, platform: Platform, *, launchctl: str = "launchc
     return lines
 
 
-def rollback(platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
-    """Undo every recorded step, newest first; return one line per step."""
+def rollback(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
+    """Undo every recorded step, newest first, then take out the services installed outside the steps; return one line
+    per thing undone.
+
+    The services are taken out holding the update's lock. While an update runs none is, and a line starting `failed`
+    says so; running the rollback again takes them out.
+    """
     record = _load_record(platform)
     lines = []
     while record:
@@ -161,7 +170,44 @@ def rollback(platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
         record.pop()
         _save_record(platform, record)
         lines.append(f"undone  {entry['id']}")
+    try:
+        with update_lock.hold(platform):
+            return lines + _remove_installed_services(manifest, platform, launchctl)
+    except update_lock.UpdateRunningError:
+        return lines + ["failed  another update is running; run rollback again in a minute"]
+
+
+def _remove_installed_services(manifest: Manifest, platform: Platform, launchctl: str) -> list[str]:
+    """Take out the declared and recorded services still installed once every step is undone; one line for each.
+
+    What the steps replaced is back by then, so a plist made for this platform root did not come from before it: it
+    was installed by `update`, `reload` or a hand. A plist from before the platform is left as it is. A service
+    recorded as installed whose plist is gone is taken out of launchd too.
+    """
+    record = update_record.load(platform)
+    services = record["services"]
+    lines = []
+    for label in dict.fromkeys([*(service.label for service in manifest.services), *services]):
+        plist_path = platform.in_home(f"Library/LaunchAgents/{label}.plist")
+        is_left_loaded = (services.get(label, {}).get("state") == update_record.INSTALLED
+                          and not plist_path.is_file())
+        if not (is_left_loaded or _is_made_for(plist_path, platform)):
+            continue
+        _stop_service(launchctl, label)
+        plist_path.unlink(missing_ok=True)
+        if services.pop(label, None) is not None:
+            update_record.save(platform, record)
+        lines.append(f"undone  install:{label}")
     return lines
+
+
+def _is_made_for(plist_path: Path, platform: Platform) -> bool:
+    """Whether the plist is one made for this platform: it hands the job this root as AGENT_PLATFORM_ROOT."""
+    try:
+        body = plistlib.loads(plist_path.read_bytes())
+        return body["EnvironmentVariables"]["AGENT_PLATFORM_ROOT"] == str(platform.root)
+    except (OSError, plistlib.InvalidFileException, ExpatError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _apply(step: Step, platform: Platform, launchctl: str) -> dict:
