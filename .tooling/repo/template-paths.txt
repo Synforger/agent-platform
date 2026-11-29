@@ -5,5 +5,4 @@
 #
 # The paths the template ships are listed in .tooling/template/paths.base.txt.
 
-!.github/workflows/ci.yml  # the template runs the gates on Linux; this repository drives launchd, clang and codesign, so they run on macOS
 !CONTRIBUTING.md  # this repository has one branch, main; the template's text sends pull requests to develop

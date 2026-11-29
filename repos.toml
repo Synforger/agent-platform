@@ -105,3 +105,4 @@ url = "git@github.com:Synforger/agent-platform.git"
 path = "manifest"
 branch = "main"
 auto_update = true
+require_ci = true

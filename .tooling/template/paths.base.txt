@@ -47,6 +47,7 @@ CONTRIBUTING.md
 !.gitleaks.toml  # the repository's allowlist
 !.tooling/repo/bump-targets.yaml  # the repository's version and its files
 !.tooling/repo/docs-check-ignore.txt  # the repository's docs-check exceptions
+!.tooling/repo/repo-choices.yaml  # the repository's CI runner and pull request base
 !.tooling/repo/template-paths.txt  # the repository's exclusions
 !.tooling/repo/test-areas.txt  # where the repository's contract tables are
 !.tooling/repo/versions.yaml  # the repository's toolchain floors

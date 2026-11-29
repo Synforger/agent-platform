@@ -22,11 +22,19 @@ Two-tier policy, one implementation:
 
 ## What is enabled
 
-- `ci.yml` — on pull requests, public repos only: checkout, go-task (a
-  pinned release, verified by checksum), this repository's setup action
-  (`.github/actions/setup/action.yml`), the template drift check, then
-  `task ci`. Tools and dependencies a repository needs go into the setup
-  action, which is the repository's own file.
+- `ci.yml` — on pull requests, public repos only, in two jobs:
+  - `choices` (on `ubuntu-latest`) checks out one file, the repository's
+    `repo-choices.yaml` in `.tooling/repo/`, and reads `ci_runner` from it:
+    the label of the runner of the gates. Without the file or the line it is
+    `ubuntu-latest`; a value that is not one runner label fails the job.
+  - `gates` (on that runner): checkout, go-task (a pinned release, verified
+    by checksum, for Linux and macOS on x64 and arm64), this repository's
+    setup action (`.github/actions/setup/action.yml`), the template drift
+    check, then `task ci`. Tools and dependencies a repository needs go into
+    the setup action, which is the repository's own file.
+  - When `choices` fails, `gates` is skipped, and GitHub counts a skipped
+    required check as passed: a ruleset that requires `gates` has to require
+    `choices` too.
 
 Version bumps happen locally via `task version:bump`.
 

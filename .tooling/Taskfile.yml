@@ -6,6 +6,8 @@
 # own tasks there, and defines `ci:repo`, the repository's steps of `ci`.
 # Only `audit` and `gen-notices` may be excluded and rewritten there; every
 # other task here must run under its name (`lint:template` checks it).
+# `pr:create` reads its line of .tooling/repo/repo-choices.yaml with shell in
+# place, as ci.yml has to for its own, so both take the same shapes of a line.
 # =============================================================================
 
 version: '3'
@@ -56,9 +58,18 @@ tasks:
       - if [ -f "$HOME/.git-hooks/doctor.sh" ]; then bash "$HOME/.git-hooks/doctor.sh"; else echo "guard-dispatcher not armed on this machine (machine-wide hooks missing)"; fi
 
   pr:create:
-    desc: Create a GitHub PR with the title/body anon-scanned first (TITLE= BODY_FILE= [BASE=develop], needs guard-dispatcher)
+    desc: Create a GitHub PR with the title/body anon-scanned first (TITLE= BODY_FILE= [BASE=], BASE defaulting to base_branch of .tooling/repo/repo-choices.yaml, else develop; needs guard-dispatcher)
     cmds:
-      - bash "$HOME/.git-hooks/scripts/pr-create.sh" --title {{.TITLE | default "" | shellQuote}} --body-file {{.BODY_FILE | default "" | shellQuote}} --base {{.BASE | default "develop" | shellQuote}}
+      - |
+        base={{.BASE | default "" | shellQuote}}
+        file=.tooling/repo/repo-choices.yaml
+        if [ -z "$base" ] && line="$(grep '^base_branch:' "$file" 2>/dev/null)"; then
+          base="$(printf '%s\n' "$line" | sed -nE "s/^base_branch:[[:space:]]*[\"']?([^\"'#[:space:]]+)[\"']?[[:space:]]*(#.*)?$/\1/p")"
+          case "$base" in
+            ''|*[[:space:]]*) echo "error: $file: base_branch is not one branch name: $line" >&2; exit 1 ;;
+          esac
+        fi
+        bash "$HOME/.git-hooks/scripts/pr-create.sh" --title {{.TITLE | default "" | shellQuote}} --body-file {{.BODY_FILE | default "" | shellQuote}} --base "${base:-develop}"
 
   lint:versions:
     desc: Detect downstream toolchain drift vs .tooling/repo/versions.yaml truth

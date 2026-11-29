@@ -1,0 +1,10 @@
+# This repository's choices where the template's files differ between repositories. One `key: value` line
+# each; without this file, or without a line, the default holds.
+#
+#   ci_runner     the label of the runner the gates of .github/workflows/ci.yml run on [ubuntu-latest].
+#                 This repository drives launchd, clang and codesign, so its gates run on macOS.
+#   base_branch   the branch `task pr:create` opens a pull request against; BASE= overrides it [develop].
+#                 This repository has one branch, main.
+
+ci_runner: "macos-latest"
+base_branch: "main"

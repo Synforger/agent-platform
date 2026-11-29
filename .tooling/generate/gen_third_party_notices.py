@@ -17,6 +17,11 @@ and Node reads `license-checker-rseidelsohn` where a `package.json` is. A langua
 not listed, and nothing is installed for it. A tool a lock names that is missing or fails stops
 the run, and nothing is written. Running it twice on an unchanged environment gives an identical file.
 
+Where the locks' tools answer that there is no run-time dependency, one sentence saying so stands where the
+table would. With no lock, with a declared language that no tool could list, or with a lock that names
+dependencies of which none is installed, an empty list proves nothing: the file is left as it is and the run
+fails.
+
 A repository may add `.tooling/repo/notice-notes.txt` for what those tools cannot list, such as a C library
 bundled inside a wheel: one `<package> | <note>` per line (blank lines and lines starting with `#` are
 skipped). The note follows the package's license in parentheses. A package named there that is not a
@@ -46,6 +51,9 @@ LOCK_FOLDERS = (REPO_ROOT, REPO_ROOT / "frontend")
 PYTHON_DECLARATIONS = ("pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg")
 NOTES = REPO_ROOT / ".tooling" / "repo" / "notice-notes.txt"
 MARKS = (b"<!-- generated:start -->", b"<!-- generated:end -->")
+NO_DEPENDENCIES = "This project has no run-time dependencies.\n"
+# What pnpm prints instead of JSON when there is no production dependency (newer releases print `{}`).
+PNPM_NO_PACKAGES = "No licenses in packages found"
 # What the lock counts. CycloneDX names every package, while the requirements format gives a local path
 # dependency as its path alone. `--locked` neither rewrites the lock nor reads one that is behind.
 UV_EXPORT = (
@@ -124,10 +132,12 @@ def pip_licenses_rows(raw: str) -> list[dict[str, str]]:
     ]
 
 
-def pnpm_rows(raw: str) -> list[dict[str, str]]:
-    """The rows of `pnpm licenses list --json`: packages grouped under their license."""
+def pnpm_rows(raw: str) -> list[dict[str, str]] | None:
+    """The rows of `pnpm licenses list --json`, packages grouped under their license; none for another answer."""
+    if raw.strip() == PNPM_NO_PACKAGES:
+        return []
     if not raw.lstrip().startswith("{"):
-        return []  # pnpm answers with a sentence when there is no production dependency
+        return None
     return [
         {
             "package": entry.get("name", ""),
@@ -177,17 +187,28 @@ def only_exported(rows: list[dict[str, str]], exported: dict[str, set[str]]) -> 
     ]
 
 
-def uv_rows(folder: Path) -> list[dict[str, str]]:
-    """The run-time dependencies of the uv project in a folder."""
+def joined(answers: list[list[dict[str, str]] | None]) -> list[dict[str, str]] | None:
+    """The rows of every folder's answer; none when there is no row and a folder gave no answer."""
+    rows = [row for answer in answers for row in answer or []]
+    return rows if rows or None not in answers else None
+
+
+def uv_rows(folder: Path) -> list[dict[str, str]] | None:
+    """The run-time dependencies of the uv project in a folder; none when it names some and none is listed."""
     exported = exported_versions(run_locked(list(UV_EXPORT), folder))
-    return only_exported(pip_licenses_rows(run_locked(list(UV_PIP_LICENSES), folder)), exported)
+    if not exported:
+        return []
+    return only_exported(pip_licenses_rows(run_locked(list(UV_PIP_LICENSES), folder)), exported) or None
 
 
-def python_deps() -> list[dict[str, str]]:
-    """Collect Python deps via pip-licenses (= JSON output)."""
+def python_deps() -> list[dict[str, str]] | None:
+    """Collect Python deps via pip-licenses (= JSON output).
+
+    Empty where a uv lock names none or nothing declares Python; none where no tool said what there is.
+    """
     uv_folders = locked_folders("uv.lock")
     if uv_folders:
-        return [row for folder in uv_folders for row in uv_rows(folder)]
+        return joined([uv_rows(folder) for folder in uv_folders])
     if not declares_python():
         return []
     if not have("pip-licenses"):
@@ -198,22 +219,27 @@ def python_deps() -> list[dict[str, str]]:
                 check=False,
             )
         if not have("pip-licenses"):
-            return []
+            return None
     raw = run(["pip-licenses", "--format", "json", "--with-urls"])
     if not raw:
-        return []
+        return None
     try:
-        return pip_licenses_rows(raw)
+        return pip_licenses_rows(raw) or None
     except json.JSONDecodeError:
-        return []
+        return None
 
 
-def node_deps() -> list[dict[str, str]]:
-    """Collect Node deps via pnpm, or license-checker-rseidelsohn without a pnpm lock."""
+def node_deps() -> list[dict[str, str]] | None:
+    """Collect Node deps via pnpm, or license-checker-rseidelsohn without a pnpm lock.
+
+    Empty where pnpm names none or no `package.json` is; none where no tool said what there is.
+    """
     pnpm_folders = locked_folders("pnpm-lock.yaml")
     if pnpm_folders:
         command = ["pnpm", "licenses", "list", "--prod", "--json"]
-        return [row for folder in pnpm_folders for row in pnpm_rows(run_locked(command, folder))]
+        return joined([pnpm_rows(run_locked(command, folder)) for folder in pnpm_folders])
+    if not any((folder / "package.json").is_file() for folder in LOCK_FOLDERS):
+        return []
     # An installed checker is used as is; otherwise npx runs it from its own cache, so
     # nothing is installed machine-wide.
     if have("license-checker-rseidelsohn"):
@@ -221,7 +247,7 @@ def node_deps() -> list[dict[str, str]]:
     elif have("npx"):
         checker = ["npx", "--yes", "license-checker-rseidelsohn"]
     else:
-        return []
+        return None
 
     # Search candidate roots for a node project.
     for candidate in LOCK_FOLDERS:
@@ -243,8 +269,8 @@ def node_deps() -> list[dict[str, str]]:
                     "source": entry.get("repository", ""),
                     "lang": "node",
                 })
-            return out
-    return []
+            return out or None
+    return None
 
 
 
@@ -292,7 +318,10 @@ def find_marks(lines: list[bytes]) -> tuple[int, int] | None:
 
 
 def render_table(rows: Iterable[dict[str, str]]) -> str:
+    """The table of the rows, or the sentence that there is none."""
     rows = sorted(rows, key=lambda r: (r["lang"], r["package"].lower(), r["version"]))
+    if not rows:
+        return NO_DEPENDENCIES
     lines = [
         "| lang | package | version | license | source |",
         "|---|---|---|---|---|",
@@ -331,17 +360,20 @@ def between_marks(lines: list[bytes], marks: tuple[int, int], table: str) -> byt
 
 
 def main() -> int:
-    rows: list[dict[str, str]] = []
     try:
         notes = load_notes(NOTES)
         old_lines = OUTPUT.read_bytes().splitlines(keepends=True) if OUTPUT.is_file() else []
         marks = find_marks(old_lines)
-        rows.extend(python_deps())
-        rows.extend(node_deps())
+        python_rows = python_deps()
+        node_rows = node_deps()
     except (CollectionError, NotesError, MarksError, json.JSONDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if not rows:
+    rows = [*(python_rows or []), *(node_rows or [])]
+    # Only a lock proves that there is none: without one, an empty list can mean that nothing is installed.
+    locked = locked_folders("uv.lock") or locked_folders("pnpm-lock.yaml")
+    none_to_list = bool(locked) and python_rows is not None and node_rows is not None
+    if not rows and not none_to_list:
         print(
             f"warning: no deps collected, {OUTPUT.name} is left as it is (= no Python / Node dependency\n"
             "declared or installed). Run after `task setup` so pip-licenses / npm see installed deps.",
