@@ -18,13 +18,13 @@ docs/            # a whole folder
 !local.md        # declared not synced
 """
 
-INSTALL_SCRIPT = """
-EXCLUDES=(
-    "--exclude=README.md"
-    "--exclude=docs/internals/usage.md"
-    "--exclude=__pycache__/"
-    "--exclude=*.pyc"
-)
+PATH_LIST = """
+# The files of the template, one on each line, written from a repository's root.
+Taskfile.yml
+.tooling/check.sh
+docs/guide.md
+!README.md  # task init decides
+?.tooling/repo/notes.txt  # added when missing, the repository's own after
 """
 
 
@@ -102,21 +102,52 @@ def test_drift_counts_a_repository_that_keeps_every_template_file(tmp_path: Path
     assert lines == ["template drift: tools/derived from agent-template: 0 missing, 0 differ, 3 same"]
 
 
-def test_drift_reads_the_core_a_template_installs_minus_its_excludes(tmp_path: Path) -> None:
-    platform = _platform(tmp_path)
+def _personal_template(platform: Platform) -> None:
+    """A template whose sync list is `_core/.tooling/template/paths.base.txt`."""
     _checkout(platform, "tools/personal-template", {
-        "_core/scripts/install-core.sh": INSTALL_SCRIPT,
+        "_core/.tooling/template/paths.base.txt": PATH_LIST,
         "_core/Taskfile.yml": "tasks\n",
-        "_core/README.md": "template readme\n",
-        "_core/docs/internals/usage.md": "usage\n",
+        "_core/.tooling/check.sh": "check\n",
         "_core/docs/guide.md": "guide\n",
+        "_core/README.md": "template readme\n",
+        "_core/.tooling/repo/notes.txt": "notes\n",
         "_core/scripts/__pycache__/x.pyc": "x",
     })
-    _checkout(platform, "tools/derived", {"Taskfile.yml": "other\n", "scripts/install-core.sh": INSTALL_SCRIPT})
+
+
+def test_drift_reads_the_plain_lines_of_a_core_path_list(tmp_path: Path) -> None:
+    platform = _platform(tmp_path)
+    _personal_template(platform)
+    _checkout(platform, "tools/derived", {"Taskfile.yml": "other\n", ".tooling/check.sh": "check\n",
+                                          "README.md": "its own\n", ".tooling/repo/notes.txt": "its own\n"})
 
     lines = check.drift_lines(_manifest("personal-template"), platform)
 
     assert lines == ["template drift: tools/derived from personal-template: 1 missing, 1 differ, 1 same"]
+
+
+def test_drift_leaves_out_the_files_a_repository_declares_its_own(tmp_path: Path) -> None:
+    platform = _platform(tmp_path)
+    _personal_template(platform)
+    _checkout(platform, "tools/derived", {
+        "Taskfile.yml": "other\n", ".tooling/check.sh": "check\n",
+        ".tooling/repo/template-paths.txt": "# kept\n!Taskfile.yml  # this repository's own tasks\n!docs/guide.md  # x\n",
+    })
+
+    lines = check.drift_lines(_manifest("personal-template"), platform)
+
+    assert lines == ["template drift: tools/derived from personal-template: 0 missing, 0 differ, 1 same"]
+
+
+def test_check_reports_a_template_whose_list_it_cannot_read(tmp_path: Path) -> None:
+    platform = _platform(tmp_path)
+    _checkout(platform, "tools/personal-template", {"_core/scripts/install-core.sh": "--exclude=README.md\n"})
+    _checkout(platform, "tools/derived", {})
+
+    problems = check.check_build(_manifest("personal-template"), platform)
+
+    assert ("template unusable for tools/derived: personal-template has neither .synced-paths.txt nor "
+            "_core/.tooling/template/paths.base.txt") in problems
 
 
 def test_check_reports_a_template_the_manifest_does_not_hold(tmp_path: Path) -> None:
@@ -153,12 +184,11 @@ def test_drift_does_not_change_the_exit_status(tmp_path: Path, capsys: pytest.Ca
     assert status == 0
 
 
-def test_excluded_paths_follow_rsync_patterns() -> None:
-    patterns = template_lists.core_excludes(INSTALL_SCRIPT)
+def test_a_path_list_ships_its_plain_lines_only() -> None:
+    assert template_lists.base_entries(PATH_LIST) == ["Taskfile.yml", ".tooling/check.sh", "docs/guide.md"]
 
-    assert template_lists.is_excluded("README.md", patterns)
-    assert template_lists.is_excluded("docs/README.md", patterns)
-    assert template_lists.is_excluded("docs/internals/usage.md", patterns)
-    assert template_lists.is_excluded("scripts/__pycache__/x.cpython.pyc", patterns)
-    assert not template_lists.is_excluded("docs/usage.md", patterns)
-    assert not template_lists.is_excluded("scripts/init.py", patterns)
+
+def test_a_repository_list_names_its_own_files() -> None:
+    text = "# header\n!Taskfile.yml  # why\n\n!docs/a.md\n"
+
+    assert template_lists.declared_own(text) == ["Taskfile.yml", "docs/a.md"]

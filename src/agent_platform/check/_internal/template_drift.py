@@ -2,9 +2,11 @@
 
 Called by check.py. It reads the template's folder and the repository's folder and writes nothing.
 
-The template's own sync list says which files it ships. agent-template keeps that list in
-`.synced-paths.txt`. personal-template has no list file: its `install:core` copies `_core/` minus the
-`--exclude=` flags written in `_core/scripts/install-core.sh`, so those flags are read as its list.
+The template's own sync list says which files it ships, and the template is the authority on how that list reads.
+agent-template keeps it in `.synced-paths.txt` (paths under `src/`). personal-template keeps it in
+`_core/.tooling/template/paths.base.txt` (paths under `_core/`; its header says how a line reads), and a repository
+made from it keeps the shipped files it holds as its own as `!` lines in `.tooling/repo/template-paths.txt`, which
+are not counted. A template with neither list is a problem, so a change of the list's form is said, not skipped.
 """
 import filecmp
 from dataclasses import dataclass
@@ -15,7 +17,8 @@ from agent_platform.check._internal import template_lists
 SYNCED_PATHS_FILE = ".synced-paths.txt"
 SYNCED_SOURCE = "src"
 CORE_DIR = "_core"
-CORE_INSTALL_SCRIPT = "_core/scripts/install-core.sh"
+CORE_PATH_LIST = "_core/.tooling/template/paths.base.txt"
+REPO_EXCLUSIONS = ".tooling/repo/template-paths.txt"
 
 
 class TemplateError(Exception):
@@ -36,16 +39,20 @@ def shipped_files(template_dir: Path) -> dict[str, Path]:
     synced_paths = template_dir / SYNCED_PATHS_FILE
     if synced_paths.is_file():
         return _synced_files(template_dir, synced_paths)
-    install_script = template_dir / CORE_INSTALL_SCRIPT
-    if install_script.is_file():
-        return _core_files(template_dir / CORE_DIR, install_script)
-    raise TemplateError(f"{template_dir.name} has neither {SYNCED_PATHS_FILE} nor {CORE_INSTALL_SCRIPT}")
+    path_list = template_dir / CORE_PATH_LIST
+    if path_list.is_file():
+        return _core_files(template_dir / CORE_DIR, path_list)
+    raise TemplateError(f"{template_dir.name} has neither {SYNCED_PATHS_FILE} nor {CORE_PATH_LIST}")
 
 
 def drift(repo_dir: Path, shipped: dict[str, Path]) -> TemplateDrift:
-    """Compare a repository with the files its template ships."""
+    """Compare a repository with the files its template ships, leaving out the ones it declares its own."""
+    kept = repo_dir / REPO_EXCLUSIONS
+    own = set(template_lists.declared_own(kept.read_text(encoding="utf-8"))) if kept.is_file() else set()
     missing = differ = same = 0
     for path, source in shipped.items():
+        if path in own:
+            continue
         target = repo_dir / path
         if not target.is_file():
             missing += 1
@@ -68,11 +75,10 @@ def _synced_files(template_dir: Path, synced_paths: Path) -> dict[str, Path]:
     return shipped
 
 
-def _core_files(core_dir: Path, install_script: Path) -> dict[str, Path]:
-    """The files under `_core/` that its install script does not exclude."""
-    patterns = template_lists.core_excludes(install_script.read_text(encoding="utf-8"))
-    return {path: source for path, source in _files_under(core_dir, "").items()
-            if not template_lists.is_excluded(path, patterns)}
+def _core_files(core_dir: Path, path_list: Path) -> dict[str, Path]:
+    """The files a `paths.base.txt` ships, whose paths are relative to `_core/` and to a repository's root."""
+    return {entry: core_dir / entry for entry in template_lists.base_entries(path_list.read_text(encoding="utf-8"))
+            if (core_dir / entry).is_file()}
 
 
 def _files_under(folder: Path, prefix: str) -> dict[str, Path]:
