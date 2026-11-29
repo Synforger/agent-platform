@@ -1,0 +1,14 @@
+# This repository's preparation for `task ci`: the tools and dependencies the gates need. The workflow
+# .github/workflows/ci.yml calls it after checking out the repository and installing go-task. The file is
+# the repository's own; the template adds it only when it is missing. Pin an action by its commit SHA.
+#
+# Only uv is installed: the tests run through `uv run`, which builds the environment from .python-version
+# and uv.lock the first time it is called. git, clang and codesign come with the macOS runner.
+name: Set up
+description: Install the tools and dependencies the gates need
+
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
