@@ -1,0 +1,16 @@
+# This repository's docs-check exceptions: one substring or glob per line. A reference flagged by
+# docs-check.sh is suppressed when its path matches a line here or in the template's
+# .tooling/local-ci/docs-check-ignore.base.txt. Use for intentional references to paths that do not exist
+# in this repository (examples in prose, planned layouts whose root already exists). Keep this list short:
+# every entry is a hole in the net.
+
+# Folders of a built platform (~/agent-platform/), which the documents describe and this repository does not hold.
+config/platform/
+state/platform/
+cache/platform/
+
+# A script of the guard's repository, named where the switch-over is described.
+scripts/bootstrap-machine.sh
+
+# A file of the template's repository, named where `platform check` reads a template's list.
+_core/.tooling/template/paths.base.txt
