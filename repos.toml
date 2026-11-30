@@ -55,8 +55,12 @@ auto_update = true
 # and the doctor, which reads this machine's setup) before the clone moves. The clone itself is what runs, so
 # `bootstrap-machine.sh` afterwards points the machine's entry points at it and ends with the doctor; if that fails
 # the clone goes back.
+# The install tests take each test's time limit from BATS_TEST_TIMEOUT (17 s by default, sized for CI). A machine whose
+# file scanning holds the first touch of a new repository for 12 to 36 s timed them out on a head that was green on
+# GitHub and kept the guard back for hours, so the check here gives each test 120 s; the 600 s limit of a verify
+# command still bounds the whole run.
 require_ci = true
-verify = [["bats", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"]]
+verify = [["env", "BATS_TEST_TIMEOUT=120", "bats", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"]]
 activate = ["bash", "scripts/bootstrap-machine.sh"]
 # The client's message and ticket checks are command lines in its configuration that call the guard's peers.py; the
 # client passes what it is not told to check, so a missing one goes unnoticed. The guard knows the right lines.
