@@ -52,11 +52,13 @@ template = "personal-template"
 auto_update = true
 # Every message and push goes through the guard, so a broken version must not reach a machine: only a head whose
 # Actions (the whole suite) are green is taken, and this machine then checks it in a fresh checkout (the install tests,
-# and the doctor, which reads this machine's setup) before the clone moves. The clone itself is what runs, so
+# the doctor, which reads this machine's setup, and the self-test, which has the new entry guard judge its call forms
+# under this machine's configuration and fails on an exception or a timeout) before the clone moves. The clone itself
+# is what runs, so
 # `bootstrap-machine.sh` afterwards points the machine's entry points at it and ends with the doctor; if that fails
 # the clone goes back.
 require_ci = true
-verify = [["bats", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"]]
+verify = [["bats", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"], ["bash", "scripts/self-test.sh"]]
 activate = ["bash", "scripts/bootstrap-machine.sh"]
 # The client's message and ticket checks are command lines in its configuration that call the guard's peers.py; the
 # client passes what it is not told to check, so a missing one goes unnoticed. The guard knows the right lines.
