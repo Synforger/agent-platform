@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from agent_platform._common import launchd
-from agent_platform.check._internal import tailscale_openings, tailscale_status, template_drift, update_lines
+from agent_platform.check._internal import load_line, tailscale_openings, tailscale_status, template_drift, update_lines
 from agent_platform.core import claude_code
 from agent_platform.core.manifest import Manifest
 from agent_platform.core.platform import Platform
@@ -41,6 +41,7 @@ def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "lau
     problems += _restart_on(manifest)
     problems += _hand_edits(manifest, platform)
     problems += _tool_checks(manifest, platform)
+    problems += load_line.problems(manifest.load_line)
     problems += sharing.problems(platform)
     return problems
 
