@@ -1,4 +1,4 @@
-"""Load the platform's manifest files (layout.toml, repos.toml, services.toml) into plain values.
+"""Load the platform's manifest files (layout.toml, repos.toml, services.toml, load-line.toml) into plain values.
 
 Called by the command entry (__main__.py) and by the tests; nothing here writes.
 """
@@ -135,6 +135,9 @@ class Manifest:
     commands: tuple[CommandEntry, ...] = field(default_factory=tuple)
     services: tuple[ServiceEntry, ...] = field(default_factory=tuple)
     outside_openings: tuple[OutsideOpening, ...] = field(default_factory=tuple)
+    # load-line.toml with the machine's own laid over it key by key, as read: the tools read the files
+    # themselves, and `platform check` says what is wrong with the shape.
+    load_line: dict[str, dict] = field(default_factory=dict)
 
 
 def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
@@ -144,7 +147,8 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
     product: agents' bodies and tools kept only on that machine. A person's repo entry named like a product one
     adds to it (e.g. the `extras` that machine uses), and so does a person's service labelled like a product one
     (e.g. the Tailscale openings that machine has to it). A person's service that `replaces` a product service's
-    label stands in for it (e.g. the same tool under the label and port that machine already runs).
+    label stands in for it (e.g. the same tool under the label and port that machine already runs). The person's
+    load-line.toml changes single keys of the product's.
     """
     layout = _read(manifest_dir / "layout.toml")
     repos = _merged(_entries("repo", manifest_dir / "repos.toml"),
@@ -164,6 +168,8 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         services=tuple(_service(entry) for entry in services),
         outside_openings=tuple(_outside_opening(entry) for entry in _entries(
             "tailscale", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")),
+        load_line=_laid_over(_read(manifest_dir / "load-line.toml"),
+                             _read(personal_dir / "load-line.toml") if personal_dir else {}),
     )
 
 
@@ -208,6 +214,21 @@ def _merged(product: list[dict], personal: list[dict], *, key: str = "name") -> 
     by_key = {entry[key]: entry for entry in personal}
     merged = [{**entry, **by_key.pop(entry[key], {})} for entry in product]
     return merged + [entry for entry in personal if entry[key] in by_key]
+
+
+def _laid_over(product: dict, personal: dict) -> dict:
+    """The product's tables with each key a person sets replacing the product's, then the person's own tables.
+
+    A value that is not a table is kept as it is, for check to name.
+    """
+    laid = {}
+    for name in [*product, *(name for name in personal if name not in product)]:
+        product_table, personal_table = product.get(name), personal.get(name)
+        if isinstance(product_table, dict) and isinstance(personal_table, dict):
+            laid[name] = {**product_table, **personal_table}
+        else:
+            laid[name] = personal_table if name in personal else product_table
+    return laid
 
 
 def _entries(key: str, *paths: Path | None) -> list[dict]:

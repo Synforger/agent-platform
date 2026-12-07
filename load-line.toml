@@ -1,0 +1,37 @@
+# The line of this machine's load above which agents' tabs hold back new heavy runs (tests, builds, packs).
+# The client's watch reads it every minute and writes what it sees to state/platform/load-line.json; the hooks and
+# entry points that start heavy runs read that state. Without this file nothing is held back and runs keep their
+# parallelism.
+#
+# The values are ratios of the machine's core count and minutes, never a machine's own numbers, so one file fits every
+# machine. A machine changes them in config/platform/load-line.toml, which is laid over this file key by key.
+# `platform check` names a missing key, a value of the wrong type, an exit line not below the entry line, and a
+# pressure level that macOS does not report.
+
+[line]
+# The entry line: the 1-minute load average reaches core count × ratio.
+ratio = 1.5
+# The exit line: the 1-minute load average falls below core count × exit_ratio. Below ratio, so the state does not
+# flip at every minute around one line.
+exit_ratio = 1.2
+# Memory pressure (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical) at or above which runs stop
+# whatever the load.
+pressure_stop = 4
+
+[bundles]
+# The lowest total CPU% of a bundle of processes for it to be listed.
+cpu_percent = 50
+# The age of a bundle at which the watch wakes the tab that owns it.
+age_minutes = 10
+# The time between two notes about the same bundle.
+notify_minutes = 15
+
+[hook]
+# The time between two [load] lines shown to the same conversation while above the line.
+note_minutes = 10
+# A state file older than this is not trusted: the hook reads the 1-minute load average itself.
+stale_minutes = 3
+
+[wake]
+# The time between waking two tabs that were held back, one at a time.
+interval_minutes = 1
