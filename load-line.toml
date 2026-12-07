@@ -35,3 +35,8 @@ stale_minutes = 3
 [wake]
 # The time between waking two tabs that were held back, one at a time.
 interval_minutes = 1
+
+[notify]
+# The tier whose tab the watch tells about a heavy bundle whose own tab sleeps or is gone (the platform's AP tab), as a
+# folder from the agent's folder.
+platform_tier = "projects/AP"
