@@ -26,13 +26,20 @@ FAILURE_LOG = "state/platform/logs/last-failed-check.log"
 GH_TIMEOUT_S = 60
 VERIFY_TIMEOUT_S = 600
 ACTIVATE_TIMEOUT_S = 300
+WORKFLOWS = ".github/workflows"
+# The `on:` key of a workflow at the start of a line (YAML 1.1 reads a bare `on` as true, so some files quote it), and
+# an event under it that is `push`, as a key or as an item of its list.
+ON_KEY = re.compile(r"""^(?:on|"on"|'on')\s*:(?P<value>.*)$""")
+PUSH_EVENT = re.compile(r"^\s+(?:-\s*)?push\s*(?::|$)")
 
 
-def ci_of(url: str, commit: str, *, gh: str) -> tuple[str, str]:
+def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
     """GitHub Actions' answer for a commit of the repository at `url`: (`success`/`failure`/`pending`/`unknown`, reason).
 
     A repository whose Actions run on pull requests only has no run on the commit a merge made; that commit is then
-    judged by the runs on the head of the pull request that made it, as the agent's startup check does.
+    judged by the runs on the head of the pull request that made it, as the agent's startup check does. When the
+    commit's own workflows run on a push, a pull request's run may test only what that pull request touched, so the
+    commit waits for its own run (`pending`) instead.
     """
     name = ci_state.slug(url)
     if name is None:
@@ -42,6 +49,8 @@ def ci_of(url: str, commit: str, *, gh: str) -> tuple[str, str]:
         return ci_state.UNKNOWN, error
     if payload.get("check_runs"):
         return ci_state.summarize(payload)
+    if _runs_on_push(checkout, commit):
+        return ci_state.PENDING, "no run on this commit yet, and its workflows run on a push: waiting for that run"
     pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
     if error:
         return ci_state.UNKNOWN, error
@@ -53,6 +62,43 @@ def ci_of(url: str, commit: str, *, gh: str) -> tuple[str, str]:
         return ci_state.UNKNOWN, error
     state, reason = ci_state.summarize(payload)
     return state, f"{reason} on PR #{made_it['number']}, which made this commit"
+
+
+def _runs_on_push(checkout: Path, commit: str) -> bool:
+    """Whether a workflow of `commit` runs on a push. Branch filters are not read: a run that may come is waited for."""
+    listed = subprocess.run(["git", "-C", str(checkout), "ls-tree", "--name-only", f"{commit}:{WORKFLOWS}"],
+                            capture_output=True, text=True)
+    if listed.returncode != 0:
+        return False
+    for name in listed.stdout.split():
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        shown = subprocess.run(["git", "-C", str(checkout), "show", f"{commit}:{WORKFLOWS}/{name}"],
+                               capture_output=True, text=True)
+        if shown.returncode == 0 and _triggers_on_push(shown.stdout):
+            return True
+    return False
+
+
+def _triggers_on_push(workflow: str) -> bool:
+    """Whether the `on:` of a workflow names `push`: inline (`on: push`, `on: [push, …]`) or as an event under it."""
+    lines = workflow.splitlines()
+    for index, line in enumerate(lines):
+        found = ON_KEY.match(line)
+        if found is None:
+            continue
+        inline = found.group("value").split("#", 1)[0].strip()
+        if inline:
+            return re.search(r"\bpush\b", inline) is not None
+        for inner in lines[index + 1:]:
+            if not inner.strip() or inner.lstrip().startswith("#"):
+                continue
+            if not inner[0].isspace():
+                return False
+            if PUSH_EVENT.match(inner):
+                return True
+        return False
+    return False
 
 
 def _gh_json(gh: str, path: str) -> tuple[object, str | None]:

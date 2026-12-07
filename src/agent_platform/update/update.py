@@ -241,7 +241,7 @@ def _may_not_take(platform: Platform, repo: RepoEntry, checkout: Path, target: s
         entry["held_back"] = held_before
         return []
     if repo.require_ci:
-        state, reason = gate.ci_of(repo.url, target, gh=gh)
+        state, reason = gate.ci_of(repo.url, target, checkout, gh=gh)
         if state != ci_state.GREEN:
             why = {ci_state.RED: HELD_CI_RED, ci_state.PENDING: HELD_CI_PENDING}.get(state, HELD_CI_UNKNOWN)
             return _hold_back(repo, target, why, reason, entry, held_before, now)
