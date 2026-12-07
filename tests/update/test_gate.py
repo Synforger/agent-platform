@@ -72,6 +72,28 @@ def test_a_merge_commit_without_runs_of_its_own_is_judged_by_the_pull_request_th
     assert failures == 0 and lines[0].startswith("pulled") and made.head(made.checkout) == merged
 
 
+@pytest.mark.parametrize("trigger", ["  push:\n    branches: [develop]\n", "  - push\n  - pull_request\n", None])
+def test_a_merge_commit_whose_workflows_run_on_a_push_waits_for_its_own_run(made: Made, trigger: str | None) -> None:
+    # A pull request's run may test only what it touched; the push run after the merge tests everything.
+    workflow = "name: CI\non: [push, pull_request]\njobs: {}\n" if trigger is None else f"name: CI\non:\n{trigger}jobs: {{}}\n"
+    made.declare(require_ci=True, url=GITHUB)
+    made.push({".github/workflows/ci.yml": workflow, "backend/app.py": "a = 2\n"})
+    merged = made.head(made.upstream)
+    made.ci_of_pull(176, merged, "a8f9815", GREEN)
+    made.run()
+    assert made.held_back()["why"] == "ci-pending" and made.head(made.checkout) != merged
+    made.ci(GREEN)
+    _, failures = made.run()
+    assert failures == 0 and made.head(made.checkout) == merged
+
+
+def test_a_workflow_whose_push_is_not_an_event_does_not_wait() -> None:
+    from agent_platform.update._internal.gate import _triggers_on_push
+    assert not _triggers_on_push("on:\n  pull_request:\njobs:\n  a:\n    steps:\n      - with:\n          push: true\n")
+    assert not _triggers_on_push("on: pull_request  # not push\n")
+    assert _triggers_on_push("'on':\n  workflow_dispatch:\n  push:\n")
+
+
 def test_a_commit_with_no_runs_and_no_pull_request_is_not_known(made: Made) -> None:
     made.declare(require_ci=True, url=GITHUB)
     made.push({"backend/app.py": "a = 2\n"})
