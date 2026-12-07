@@ -159,7 +159,7 @@ target = "http://127.0.0.1:8766"
 
 A service run every so many seconds sets `interval` (launchd's `StartInterval`; it also runs once when loaded). `build` makes the folders a service runs and logs in when they sit in a role's folder (`state/`, `cache/`, ...); launchd does not make them.
 
-A machine whose usual load sits higher or lower than the product's line changes single keys of `load-line.toml` in `config/platform/load-line.toml`; every key it leaves out keeps the product's value. `platform check` names a key missing from the two together, a table or key the line does not have, a value of the wrong type or not above 0, an exit line (`exit_ratio`) not below the entry line (`ratio`), and a `pressure_stop` other than 1, 2 or 4 (the pressure levels macOS reports):
+A machine whose usual load sits higher or lower than the product's line changes single keys of `load-line.toml` in `config/platform/load-line.toml`; every key it leaves out keeps the product's value. `platform check` names a key missing from the two together, a table or key the line does not have, a value of the wrong type or not above 0, an exit line (`exit_ratio`) not below the entry line (`ratio`), a `pressure_stop` other than 1, 2 or 4 (the pressure levels macOS reports), and a `platform_tier` that is not a tier's folder (a relative path such as `projects/AP`):
 
 ```toml
 [line]

@@ -140,3 +140,17 @@ def test_a_key_or_table_the_load_line_does_not_have_is_named() -> None:
     tables = {**_with("line", "rato", 2.0), "limits": {"cpu": 1}}
     assert load_line.problems(tables) == ["load line: [limits] is not a table of the load line",
                                           "load line: [line] rato is not a key of the load line"]
+
+
+@pytest.mark.parametrize("tier", ["projects/AP", "orgs/home/AP", "normal"])
+def test_a_tier_folder_is_a_platform_tier(tier: str) -> None:
+    assert load_line.problems(_with("notify", "platform_tier", tier)) == []
+
+
+@pytest.mark.parametrize(("value", "kind"), [
+    ("", "a string ('')"), ("/projects/AP", "a string ('/projects/AP')"), ("projects/AP/", "a string ('projects/AP/')"),
+    ("projects/../AP", "a string ('projects/../AP')"), ("projects//AP", "a string ('projects//AP')"), (1, "an integer (1)"),
+])
+def test_a_platform_tier_that_is_not_a_tier_folder_is_named(value: object, kind: str) -> None:
+    assert load_line.problems(_with("notify", "platform_tier", value)) == [
+        f"load line: [notify] platform_tier is {kind}, want {load_line.TIER}"]

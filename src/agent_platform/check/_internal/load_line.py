@@ -5,6 +5,7 @@ files themselves, so a wrong key here would reach them unseen: every table and k
 """
 NUMBER = "a number"
 WHOLE = "a whole number"
+TIER = "a tier folder (a relative path such as projects/AP)"
 # The memory pressure levels macOS reports in kern.memorystatus_vm_pressure_level.
 PRESSURE_LEVELS = (1, 2, 4)
 
@@ -14,6 +15,7 @@ SHAPE: dict[str, dict[str, str]] = {
     "bundles": {"cpu_percent": NUMBER, "age_minutes": WHOLE, "notify_minutes": WHOLE},
     "hook": {"note_minutes": WHOLE, "stale_minutes": WHOLE},
     "wake": {"interval_minutes": WHOLE},
+    "notify": {"platform_tier": TIER},
 }
 
 
@@ -42,11 +44,13 @@ def problems(tables: dict[str, dict]) -> list[str]:
 
 
 def _value_problems(name: str, key: str, kind: str, table: dict) -> list[str]:
-    """What is wrong with one key's value: missing, of another kind, not above 0, or a pressure macOS never reports."""
+    """What is wrong with one key's value: missing, of another kind, not above 0, a pressure macOS never reports, or not a tier's folder."""
     where = f"load line: [{name}] {key}"
     if key not in table:
         return [f"{where} missing"]
     value = table[key]
+    if kind == TIER:
+        return [] if _is_tier(value) else [f"{where} is {_kind(value)}, want {kind}"]
     is_kind = _is_number(value) if kind == NUMBER else _is_whole(value)
     if not is_kind:
         return [f"{where} is {_kind(value)}, want {kind}"]
@@ -60,6 +64,13 @@ def _value_problems(name: str, key: str, kind: str, table: dict) -> list[str]:
 def _is_number(value: object) -> bool:
     """Whether a TOML value is an integer or a float (a boolean is neither)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_tier(value: object) -> bool:
+    """Whether a TOML value names a tier's folder from the agent's folder: not empty, not absolute, no `..`, no slash at an end."""
+    if not isinstance(value, str) or not value or value.startswith("/") or value.endswith("/"):
+        return False
+    return all(part not in ("", ".", "..") for part in value.split("/"))
 
 
 def _is_whole(value: object) -> bool:
