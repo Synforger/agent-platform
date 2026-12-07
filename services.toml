@@ -27,6 +27,8 @@ working_directory = "{root}/tools/pptx-agent-maker"
 program = ["{env}/bin/pptx-agent-maker", "preview", "--port", "18096", "--no-open"]
 logs = "{root}/state/pptx-agent-maker/logs/preview"
 keep_alive = true
+# The operator watches each rebuilt slide on screen as it is written, so a heavy build must not put it behind.
+process_type = "Interactive"
 
 [[service]]
 label = "com.guard-dispatcher.weekly-audit"
