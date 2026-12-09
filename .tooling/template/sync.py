@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,6 @@ DEFAULT_BRANCH = "develop"
 # The folder of the template's repository that holds what a derived repository gets.
 TEMPLATE_FOLDER = "_core"
 SELF = ".tooling/template/sync.py"
-PATHSPEC_NAME = "template-sync.pathspec"
 
 
 class Plan(NamedTuple):
@@ -185,16 +185,25 @@ def run_checks(target: Path) -> bool:
 
 
 def commit_guidance(target: Path, plan: Plan) -> str:
-    """The command that commits exactly what the sync touched, with the list of paths kept inside `.git`."""
+    """The commands that commit exactly what the sync touched, naming each path.
+
+    A path under `projects/` belongs to the tab of that tier, so it is listed apart and kept out of the commands."""
     removed = [path for path in plan.remove if manifest.git(target, "ls-files", "--", path)]
     paths = [*plan.write, *plan.add, *removed, manifest.LOCK]
-    pathspec = manifest.git(target, "rev-parse", "--git-path", PATHSPEC_NAME).strip()
-    (target / pathspec).write_text("".join(f"{path}\n" for path in paths), encoding="utf-8")
     ignored = subprocess.run(["git", "-C", str(target), "check-ignore", "--", *paths],
                              capture_output=True, encoding="utf-8").stdout.split()
     lines = [f"warning: .gitignore ignores {path}; add a `!` line for it" for path in ignored]
-    lines.append(f"  git add -A --pathspec-from-file={pathspec} && "
-                 f"git commit -m 'chore: sync from the template' --pathspec-from-file={pathspec}")
+    root = [path for path in paths if not path.startswith("projects/")]
+    tiers = [path for path in paths if path.startswith("projects/")]
+    if root:
+        named = " \\\n".join(f"      {shlex.quote(path)}" for path in root)
+        lines.append("  root files (commit them from this tab):")
+        lines.append(f"  git add -- \\\n{named}")
+        lines.append(f"  git commit -m 'chore: sync from the template' -- \\\n{named}")
+    if tiers:
+        lines.append("")
+        lines.append("  files under projects/ (the tab of that tier commits them, not this one):")
+        lines.extend(f"    {shlex.quote(path)}" for path in tiers)
     return "\n".join(lines)
 
 

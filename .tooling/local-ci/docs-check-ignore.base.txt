@@ -8,4 +8,6 @@
 .tooling/repo/clean-paths.txt
 .tooling/repo/docs-check-roots.txt
 .tooling/repo/notice-notes.txt
+.tooling/repo/repo-choices.yaml
 .tooling/repo/test-areas.txt
+.tooling/repo/test-seconds.txt

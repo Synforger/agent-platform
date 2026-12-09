@@ -4,11 +4,15 @@ name: CI
 # Taskfile / .tooling and run offline; this workflow only gives GitHub
 # a trigger to run the same `task ci` on pull requests, so external
 # contributors get a status check without owning the guard machinery.
+# A push to the repository's base branch (`base_branch` of .tooling/repo/repo-choices.yaml) runs the same
+# `task ci` with TEST_SELECT=all, so every test runs once after each merge, whatever a pull request selected.
+# With `ci_shards: N` above 1 the gates run as N jobs, each with TEST_SHARD=<k>/<N>: the bats runner runs the k-th
+# of N shards of the selected test files, and the checks that are no test run in every job.
 #
 # Distributed by the template: change it in the template repository. What a
 # repository needs installed goes into .github/actions/setup/action.yml, and the
-# runner of the gates into .tooling/repo/repo-choices.yaml. The job that reads
-# that choice checks out nothing else, so it reads the line with shell in place;
+# runner of the gates and their count of shards into .tooling/repo/repo-choices.yaml. The job that reads
+# those choices checks out nothing else, so it reads the lines with shell in place;
 # `task pr:create` reads `base_branch` the same way.
 #
 # Visibility guard: public-repo runner minutes are free; on a private
@@ -17,11 +21,13 @@ name: CI
 
 on:
   pull_request:
+  push:
   workflow_dispatch:
 
+# A run after a push to the base branch is the record of that merge: the next push does not cancel it.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -34,6 +40,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       ci_runner: ${{ steps.read.outputs.ci_runner }}
+      base_branch: ${{ steps.base.outputs.base_branch }}
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -53,12 +61,55 @@ jobs:
             esac
           fi
           echo "ci_runner=${runner}" >> "${GITHUB_OUTPUT}"
+      - name: Read the base branch
+        id: base
+        run: |
+          file=.tooling/repo/repo-choices.yaml
+          base=develop
+          if line="$(grep '^base_branch:' "${file}" 2>/dev/null)"; then
+            base="$(printf '%s\n' "${line}" \
+              | sed -nE "s/^base_branch:[[:space:]]*[\"']?([^\"'#[:space:]]+)[\"']?[[:space:]]*(#.*)?$/\1/p")"
+            case "${base}" in
+              ''|*[[:space:]]*) echo "::error file=${file}::base_branch is not one branch name: ${line}"; exit 1 ;;
+            esac
+          fi
+          echo "base_branch=${base}" >> "${GITHUB_OUTPUT}"
+      - name: Read the count of shards
+        id: shards
+        run: |
+          file=.tooling/repo/repo-choices.yaml
+          count=1
+          if line="$(grep '^ci_shards:' "${file}" 2>/dev/null)"; then
+            count="$(printf '%s\n' "${line}" \
+              | sed -nE "s/^ci_shards:[[:space:]]*[\"']?([0-9]+)[\"']?[[:space:]]*(#.*)?$/\1/p")"
+            case "${count}" in
+              [1-9]|1[0-9]|20) ;;
+              *) echo "::error file=${file}::ci_shards is not a whole number from 1 to 20: ${line}"; exit 1 ;;
+            esac
+          fi
+          # Each value is the TEST_SHARD of one job and the part of its name in brackets; one job gets "", which
+          # leaves both empty: it runs every selected test and is named `gates`.
+          list='""'
+          if [ "${count}" -gt 1 ]; then
+            list="\"1/${count}\"" shard=1
+            while [ "${shard}" -lt "${count}" ]; do shard=$((shard + 1)); list="${list},\"${shard}/${count}\""; done
+          fi
+          echo "shards=[${list}]" >> "${GITHUB_OUTPUT}"
 
   gates:
     needs: choices
-    if: ${{ !github.event.repository.private }}
+    # A push runs the gates only on the base branch.
+    if: ${{ !github.event.repository.private && (github.event_name != 'push' || github.ref_name == needs.choices.outputs.base_branch) }}
+    # A literal name, to which Actions adds the value of the matrix in brackets: N jobs are `gates (k/N)`, each a
+    # check of its own, and one job, whose value is empty, keeps the name `gates`. An expression here would show as
+    # written on a skipped run, since Actions evaluates `if` before the matrix and never evaluates the name then.
+    name: gates
     runs-on: ${{ needs.choices.outputs.ci_runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.choices.outputs.shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -96,4 +147,9 @@ jobs:
       - name: Check the template's files
         run: python3 .tooling/template/check_drift.py
       - name: Run the local gate suite
+        env:
+          # After a push to the base branch every test runs; for a pull request the tests a change needs.
+          TEST_SELECT: ${{ github.event_name == 'push' && 'all' || '' }}
+          # The k-th of N shards of the selected tests; empty with one job, which runs them all.
+          TEST_SHARD: ${{ matrix.shard }}
         run: task ci

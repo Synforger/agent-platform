@@ -26,8 +26,17 @@
 .tooling/local-ci/release-cut.sh
 .tooling/local-ci/setup-lib.sh
 .tooling/local-ci/version-bump.sh
+.tooling/runners/bats_file.py
+.tooling/runners/change_source.py
+.tooling/runners/ci_seconds.py
+.tooling/runners/heavy_claim.py
+.tooling/runners/load_line.py
+.tooling/runners/parallel_rules.py
 .tooling/runners/run_bats.py
 .tooling/runners/run_scripts.py
+.tooling/runners/select_rules.py
+.tooling/runners/select_tests.py
+.tooling/runners/shards.py
 .tooling/template/check_drift.py
 .tooling/template/manifest.py
 .tooling/template/paths.base.txt
@@ -35,6 +44,8 @@
 CONTRIBUTING.md
 
 ?.github/actions/setup/action.yml  # the repository's tools and dependencies; the shipped ci.yml calls it
+?.tooling/repo/test-select-command  # the one command that prints the selection's line without running a test, for the time guard; the repository's own after that
+?.tooling/repo/test-select.txt  # the template's lines of what decides which tests a change runs; the repository's own after that
 ?docs/internals/verification.md  # the repository's own ways of checking; the shipped CONTRIBUTING.md points to it
 
 !.editorconfig  # editor settings, written once
