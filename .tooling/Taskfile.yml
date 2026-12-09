@@ -36,6 +36,11 @@ tasks:
         TEMPLATE_OVERWRITE={{.TEMPLATE_OVERWRITE | default "" | shellQuote}}
         python3 .tooling/template/sync.py
 
+  test:select:
+    desc: Name the tests this change needs (kind, areas, test files), by .tooling/repo/test-areas.txt and test-select.txt; TEST_SELECT=all names every test
+    cmds:
+      - python3 .tooling/runners/select_tests.py
+
   lint:test-contracts:
     desc: Every test file is tied to a promise in a contract table (areas in .tooling/repo/test-areas.txt)
     cmds:

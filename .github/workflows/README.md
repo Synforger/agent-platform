@@ -22,11 +22,15 @@ Two-tier policy, one implementation:
 
 ## What is enabled
 
-- `ci.yml` — on pull requests, public repos only, in two jobs:
+- `ci.yml` — on pull requests and on pushes to the repository's `base_branch`, public repos only, in two jobs. A push
+  runs `task ci` with `TEST_SELECT=all`, so every test runs after each merge
+  (see "Running only the tests a change needs" in `CONTRIBUTING.md`):
   - `choices` (on `ubuntu-latest`) checks out one file, the repository's
-    `repo-choices.yaml` in `.tooling/repo/`, and reads `ci_runner` from it:
-    the label of the runner of the gates. Without the file or the line it is
-    `ubuntu-latest`; a value that is not one runner label fails the job.
+    `repo-choices.yaml` in `.tooling/repo/`, and reads two lines from it:
+    `ci_runner`, the label of the runner of the gates, and `base_branch`, the
+    branch a push runs on. Without the file or a line they are `ubuntu-latest`
+    and `develop`; a value that is not one runner label or one branch name
+    fails the job.
   - `gates` (on that runner): checkout, go-task (a pinned release, verified
     by checksum, for Linux and macOS on x64 and arm64), this repository's
     setup action (`.github/actions/setup/action.yml`), the template drift

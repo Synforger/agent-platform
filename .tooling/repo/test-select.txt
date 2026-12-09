@@ -1,0 +1,24 @@
+# What decides which tests a change runs, beside the areas of .tooling/repo/test-areas.txt. One line each:
+#
+#   <what> | <globs, separated by spaces>
+#
+#   all             a change to one of these runs every test: what all the tests share or the checks run on
+#   docs            a change to one of these runs no test
+#   alone           a test file that cannot run beside another: it runs by itself, after the others
+#   input <table>   a change to one of these also runs the area whose table is <table>: a folder that area's tests
+#                   use and its own folder does not hold
+#
+# The globs are written from the repository's root; `**` matches any number of folders and `*` stays inside one.
+# A change to a path that no area holds and no line here names runs every test, and the selection names the path:
+# add a line for it. The areas' tables, test-areas.txt and this file always run every test, whatever is written here.
+# Without this file every path that no area holds runs every test.
+#
+# These lines are the template's. Add the repository's own below them, for example:
+#
+#   input server/contracts.txt | shared/**
+#   alone | tests/test_ports.py
+
+all | Taskfile.yml .tooling/** .githooks/** .github/workflows/** .github/actions/**
+all | tests/helpers.bash tests/fixtures/** tests/**/conftest.py
+all | **/pyproject.toml **/uv.lock **/package.json **/pnpm-lock.yaml **/package-lock.json requirements*.txt
+docs | **/*.md docs/** LICENSE* .github/ISSUE_TEMPLATE/** .github/PULL_REQUEST_TEMPLATE.md
