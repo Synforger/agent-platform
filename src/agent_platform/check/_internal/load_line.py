@@ -11,7 +11,7 @@ PRESSURE_LEVELS = (1, 2, 4)
 
 # Every table and key of the load line, with the kind of value each holds. Every value is above 0.
 SHAPE: dict[str, dict[str, str]] = {
-    "line": {"ratio": NUMBER, "exit_ratio": NUMBER, "pressure_stop": WHOLE},
+    "line": {"tab_ratio": NUMBER, "tab_exit_ratio": NUMBER, "pressure_stop": WHOLE},
     "bundles": {"cpu_percent": NUMBER, "age_minutes": WHOLE, "notify_minutes": WHOLE},
     "hook": {"note_minutes": WHOLE, "stale_minutes": WHOLE},
     "wake": {"interval_minutes": WHOLE},
@@ -36,9 +36,9 @@ def problems(tables: dict[str, dict]) -> list[str]:
         for key, kind in keys.items():
             found += _value_problems(name, key, kind, table)
     line = tables.get("line")
-    if isinstance(line, dict) and _is_number(line.get("ratio")) and _is_number(line.get("exit_ratio")) \
-            and line["exit_ratio"] >= line["ratio"]:
-        found.append(f"load line: [line] exit_ratio {line['exit_ratio']} is not below ratio {line['ratio']} "
+    if isinstance(line, dict) and _is_number(line.get("tab_ratio")) and _is_number(line.get("tab_exit_ratio")) \
+            and line["tab_exit_ratio"] >= line["tab_ratio"]:
+        found.append(f"load line: [line] tab_exit_ratio {line['tab_exit_ratio']} is not below tab_ratio {line['tab_ratio']} "
                      f"(the state would not settle between the two lines)")
     return found
 

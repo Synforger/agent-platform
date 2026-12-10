@@ -53,10 +53,10 @@ def test_without_either_file_there_is_nothing_to_say(tmp_path: Path) -> None:
 
 def test_the_machine_s_file_changes_single_keys_and_keeps_the_rest(manifest_dirs: tuple[Path, Path]) -> None:
     manifest_dir, personal_dir = manifest_dirs
-    (personal_dir / "load-line.toml").write_text("[line]\nratio = 2.0\n\n[wake]\ninterval_minutes = 2\n")
+    (personal_dir / "load-line.toml").write_text("[line]\ntab_ratio = 2.0\n\n[wake]\ninterval_minutes = 2\n")
     tables = manifest.load(manifest_dir, personal_dir).load_line
     product = _product()
-    assert tables["line"] == {**product["line"], "ratio": 2.0}
+    assert tables["line"] == {**product["line"], "tab_ratio": 2.0}
     assert tables["wake"] == {"interval_minutes": 2}
     assert tables["bundles"] == product["bundles"] and tables["hook"] == product["hook"]
     assert load_line.problems(tables) == []
@@ -64,10 +64,10 @@ def test_the_machine_s_file_changes_single_keys_and_keeps_the_rest(manifest_dirs
 
 def test_a_machine_s_value_is_checked_after_it_is_laid_over(manifest_dirs: tuple[Path, Path]) -> None:
     manifest_dir, personal_dir = manifest_dirs
-    (personal_dir / "load-line.toml").write_text("[line]\nexit_ratio = 1.5\n")
+    (personal_dir / "load-line.toml").write_text("[line]\ntab_exit_ratio = 0.75\n")
     tables = manifest.load(manifest_dir, personal_dir).load_line
     assert load_line.problems(tables) == [
-        "load line: [line] exit_ratio 1.5 is not below ratio 1.5 (the state would not settle between the two lines)"]
+        "load line: [line] tab_exit_ratio 0.75 is not below tab_ratio 0.75 (the state would not settle between the two lines)"]
 
 
 def test_check_names_the_load_line_s_problems_with_the_rest(manifest_dirs: tuple[Path, Path], tmp_path: Path) -> None:
@@ -91,8 +91,8 @@ def test_a_missing_table_is_named_once() -> None:
 
 
 @pytest.mark.parametrize(("table", "key", "value", "line"), [
-    ("line", "ratio", "1.5", "load line: [line] ratio is a string ('1.5'), want a number"),
-    ("line", "ratio", True, "load line: [line] ratio is a boolean, want a number"),
+    ("line", "tab_ratio", "1.5", "load line: [line] tab_ratio is a string ('1.5'), want a number"),
+    ("line", "tab_ratio", True, "load line: [line] tab_ratio is a boolean, want a number"),
     ("line", "pressure_stop", 4.0, "load line: [line] pressure_stop is a float (4.0), want a whole number"),
     ("bundles", "age_minutes", 10.5, "load line: [bundles] age_minutes is a float (10.5), want a whole number"),
     ("hook", "stale_minutes", [3], "load line: [hook] stale_minutes is an array, want a whole number"),
@@ -104,7 +104,7 @@ def test_a_value_of_another_kind_is_named(table: str, key: str, value: object, l
 
 def test_an_integer_is_a_number_where_a_number_is_wanted() -> None:
     assert load_line.problems(_with("bundles", "cpu_percent", 50)) == []
-    assert load_line.problems(_with("line", "ratio", 2)) == []
+    assert load_line.problems(_with("line", "tab_ratio", 2)) == []
 
 
 def test_a_table_that_is_not_a_table_is_named() -> None:
@@ -112,11 +112,11 @@ def test_a_table_that_is_not_a_table_is_named() -> None:
     assert load_line.problems(tables) == ["load line: [wake] is an integer (1), want a table"]
 
 
-@pytest.mark.parametrize(("ratio", "exit_ratio"), [(1.5, 1.5), (1.5, 1.6), (1, 1)])
-def test_an_exit_line_not_below_the_entry_line_is_named(ratio: float, exit_ratio: float) -> None:
+@pytest.mark.parametrize(("tab_ratio", "tab_exit_ratio"), [(1.5, 1.5), (1.5, 1.6), (1, 1)])
+def test_an_exit_line_not_below_the_entry_line_is_named(tab_ratio: float, tab_exit_ratio: float) -> None:
     tables = _product()
-    tables["line"] = {**tables["line"], "ratio": ratio, "exit_ratio": exit_ratio}
-    assert load_line.problems(tables) == [(f"load line: [line] exit_ratio {exit_ratio} is not below ratio {ratio} "
+    tables["line"] = {**tables["line"], "tab_ratio": tab_ratio, "tab_exit_ratio": tab_exit_ratio}
+    assert load_line.problems(tables) == [(f"load line: [line] tab_exit_ratio {tab_exit_ratio} is not below tab_ratio {tab_ratio} "
                                            f"(the state would not settle between the two lines)")]
 
 
@@ -131,7 +131,7 @@ def test_a_pressure_macos_never_reports_is_named(level: int) -> None:
         f"load line: [line] pressure_stop {level}, want 1, 2 or 4 (the levels macOS reports: normal, warn, critical)"]
 
 
-@pytest.mark.parametrize(("table", "key", "value"), [("hook", "note_minutes", 0), ("line", "ratio", -1.5)])
+@pytest.mark.parametrize(("table", "key", "value"), [("hook", "note_minutes", 0), ("line", "tab_ratio", -1.5)])
 def test_a_value_not_above_zero_is_named(table: str, key: str, value: float) -> None:
     assert f"load line: [{table}] {key} {value}, want one above 0" in load_line.problems(_with(table, key, value))
 
