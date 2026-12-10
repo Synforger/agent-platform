@@ -5,7 +5,7 @@ files themselves, so a wrong key here would reach them unseen: every table and k
 """
 NUMBER = "a number"
 WHOLE = "a whole number"
-TIER = "a tier folder (a relative path such as projects/AP)"
+TIER = "a tier folder (a relative path such as tiers/AP)"
 # The memory pressure levels macOS reports in kern.memorystatus_vm_pressure_level.
 PRESSURE_LEVELS = (1, 2, 4)
 
