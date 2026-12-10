@@ -142,7 +142,7 @@ def test_a_key_or_table_the_load_line_does_not_have_is_named() -> None:
                                           "load line: [line] rato is not a key of the load line"]
 
 
-@pytest.mark.parametrize("tier", ["projects/AP", "orgs/home/AP", "normal"])
+@pytest.mark.parametrize("tier", ["tiers/AP", "tiers/AP/tiers/guard", "projects/AP", "normal"])
 def test_a_tier_folder_is_a_platform_tier(tier: str) -> None:
     assert load_line.problems(_with("notify", "platform_tier", tier)) == []
 

@@ -41,4 +41,4 @@ interval_minutes = 1
 [notify]
 # The tier whose tab the watch tells about a heavy bundle whose own tab sleeps or is gone (the platform's AP tab), as a
 # folder from the agent's folder.
-platform_tier = "projects/AP"
+platform_tier = "tiers/AP"
