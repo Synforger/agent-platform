@@ -9,11 +9,13 @@
 # pressure level that macOS does not report.
 
 [line]
-# The entry line: the 1-minute load average reaches core count × ratio.
-ratio = 1.5
-# The exit line: the 1-minute load average falls below core count × exit_ratio. Below ratio, so the state does not
-# flip at every minute around one line.
-exit_ratio = 1.2
+# The entry line, in cores of CPU (the CPU% of processes summed, over 100): the tabs' own CPU (every process less the
+# bundles outside the tabs) reaching core count × tab_ratio stops new heavy runs, and the machine's CPU (the tabs' and
+# the rest) reaching it narrows them to one at a time.
+tab_ratio = 0.75
+# The exit line: the same CPU falls below core count × tab_exit_ratio. Below tab_ratio, so the state does not flip at
+# every minute around one line.
+tab_exit_ratio = 0.6
 # Memory pressure (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical) at or above which runs stop
 # whatever the load.
 pressure_stop = 4
@@ -29,7 +31,7 @@ notify_minutes = 15
 [hook]
 # The time between two [load] lines shown to the same conversation while above the line.
 note_minutes = 10
-# A state file older than this is not trusted: the hook reads the 1-minute load average itself.
+# A state file older than this is not trusted: the hook reads the machine's CPU itself, and narrows at most.
 stale_minutes = 3
 
 [wake]
