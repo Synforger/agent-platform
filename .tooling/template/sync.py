@@ -187,14 +187,14 @@ def run_checks(target: Path) -> bool:
 def commit_guidance(target: Path, plan: Plan) -> str:
     """The commands that commit exactly what the sync touched, naming each path.
 
-    A path under `projects/` belongs to the tab of that tier, so it is listed apart and kept out of the commands."""
+    A path under `tiers/` belongs to the tab of that tier, so it is listed apart and kept out of the commands."""
     removed = [path for path in plan.remove if manifest.git(target, "ls-files", "--", path)]
     paths = [*plan.write, *plan.add, *removed, manifest.LOCK]
     ignored = subprocess.run(["git", "-C", str(target), "check-ignore", "--", *paths],
                              capture_output=True, encoding="utf-8").stdout.split()
     lines = [f"warning: .gitignore ignores {path}; add a `!` line for it" for path in ignored]
-    root = [path for path in paths if not path.startswith("projects/")]
-    tiers = [path for path in paths if path.startswith("projects/")]
+    root = [path for path in paths if not path.startswith("tiers/")]
+    tiers = [path for path in paths if path.startswith("tiers/")]
     if root:
         named = " \\\n".join(f"      {shlex.quote(path)}" for path in root)
         lines.append("  root files (commit them from this tab):")
@@ -202,7 +202,7 @@ def commit_guidance(target: Path, plan: Plan) -> str:
         lines.append(f"  git commit -m 'chore: sync from the template' -- \\\n{named}")
     if tiers:
         lines.append("")
-        lines.append("  files under projects/ (the tab of that tier commits them, not this one):")
+        lines.append("  files under tiers/ (the tab of that tier commits them, not this one):")
         lines.extend(f"    {shlex.quote(path)}" for path in tiers)
     return "\n".join(lines)
 
