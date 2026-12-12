@@ -150,3 +150,18 @@ def test_a_step_whose_command_is_missing_is_a_failure_kept_for_the_next_run(made
     lines, failures = made.run()
     assert failures == 1 and lines[-1].startswith("failed  tools/tool:")
     assert made.record()["owed"] == ["prepare", "restart"]
+
+
+def test_a_move_to_the_commit_behind_a_running_head_builds_and_restarts_as_any_move_does(made: Made) -> None:
+    made.declare(require_ci=True, url="git@github.com:Synforger/tool.git")
+    made.push({"backend/app.py": "a = 12\n"})
+    green = made.head(made.upstream)
+    made.push({"docs/use.md": "use more\n"})
+    head = made.head(made.upstream)
+    for commit, status, conclusion in ((head, "in_progress", None), (green, "completed", "success")):
+        (made.ci_answer.parent / f"ci-{commit}.json").write_text(
+            '{"check_runs": [{"name": "test", "status": "%s", "conclusion": %s}]}'
+            % (status, '"success"' if conclusion else "null"))
+    lines, failures = made.run()
+    assert failures == 0 and made.head(made.checkout) == green
+    assert made.built.read_text() == "built\n" and len(made.restarts()) == 1 and lines[-1] == "restart com.example.tool"

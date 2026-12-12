@@ -26,6 +26,9 @@ FAILURE_LOG = "state/platform/logs/last-failed-check.log"
 GH_TIMEOUT_S = 60
 VERIFY_TIMEOUT_S = 600
 ACTIVATE_TIMEOUT_S = 300
+# How many commits behind a running head are looked at for one whose Actions are green: merges that follow every ~10
+# minutes still leave an hour of heads to look through.
+GREEN_ANCESTOR_LOOKBACK = 10
 WORKFLOWS = ".github/workflows"
 # The `on:` key of a workflow at the start of a line (YAML 1.1 reads a bare `on` as true, so some files quote it), and
 # an event under it that is `push`, as a key or as an item of its list.
@@ -62,6 +65,24 @@ def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
         return ci_state.UNKNOWN, error
     state, reason = ci_state.summarize(payload)
     return state, f"{reason} on PR #{made_it['number']}, which made this commit"
+
+
+def newest_green(url: str, head: str, base: str, checkout: Path, *, gh: str) -> tuple[str, str] | None:
+    """The newest commit behind `head` whose Actions are green, and why it is: (commit, reason); None when there is none.
+
+    Looked at are the first-parent commits after `base` up to `head` (`head` itself left out), newest first, at most
+    GREEN_ANCESTOR_LOOKBACK of them. A red, running or unknown one is passed over: a green commit further back is
+    still a safe place to move to.
+    """
+    listed = subprocess.run(["git", "-C", str(checkout), "rev-list", "--first-parent", f"{base}..{head}"],
+                            capture_output=True, text=True)
+    if listed.returncode != 0:
+        return None
+    for commit in listed.stdout.split()[1:1 + GREEN_ANCESTOR_LOOKBACK]:
+        state, reason = ci_of(url, commit, checkout, gh=gh)
+        if state == ci_state.GREEN:
+            return commit, reason
+    return None
 
 
 def _runs_on_push(checkout: Path, commit: str) -> bool:
