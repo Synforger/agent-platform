@@ -1,5 +1,6 @@
 """What `platform update` asks before it takes a new head: green Actions, commands that pass in a fresh checkout, an
 activation that works; and a repository a machine stands still."""
+import json
 import subprocess
 
 import pytest
@@ -57,6 +58,85 @@ def test_a_head_whose_actions_are_not_done_or_not_known_is_not_taken(made: Made,
     before = made.head(made.checkout)
     made.run()
     assert made.head(made.checkout) == before and made.held_back()["why"] == why
+
+
+def _push_heads(made: Made, count: int) -> list[str]:
+    """Push `count` commits one after another and return their hashes, oldest first (the last is the head)."""
+    heads = []
+    for number in range(count):
+        made.push({"backend/app.py": f"a = {number + 2}\n"})
+        heads.append(made.head(made.upstream))
+    return heads
+
+
+def _ci_on(made: Made, commit: str, *runs: tuple[str, str, str | None]) -> None:
+    """Make GitHub answer with these check runs for this one commit."""
+    (made.ci_answer.parent / f"ci-{commit}.json").write_text(json.dumps({"check_runs": [
+        {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
+
+
+def test_a_head_still_running_moves_the_checkout_to_the_commit_before_it_when_that_is_green(made: Made) -> None:
+    made.declare(require_ci=True, url=GITHUB)
+    _, before_head, head = _push_heads(made, 3)
+    _ci_on(made, head, RUNNING)
+    _ci_on(made, before_head, GREEN)
+    lines, failures = made.run()
+    assert failures == 0 and made.head(made.checkout) == before_head
+    assert lines[0] == (f"partial tools/tool: head {head[:7]} is still running, so moved to {before_head[:7]}, "
+                        "the newest commit behind it with green Actions")
+    assert lines[1].startswith(f"pulled  tools/tool ") and f"..{before_head[:7]} " in lines[1]
+    held = made.held_back()
+    assert held["why"] == "ci-pending" and held["commit"] == head and before_head[:7] in held["detail"]
+    assert made.record()["applied"] == before_head
+    assert made.run() == ([], 0) and made.head(made.checkout) == before_head
+    _ci_on(made, head, GREEN)
+    lines, failures = made.run()
+    assert failures == 0 and lines[0].startswith("pulled") and made.head(made.checkout) == head
+    assert made.held_back() is None
+
+
+def test_a_red_commit_behind_a_running_head_is_passed_over_for_an_older_green_one(made: Made) -> None:
+    made.declare(require_ci=True, url=GITHUB)
+    green, red, head = _push_heads(made, 3)
+    _ci_on(made, head, RUNNING)
+    _ci_on(made, red, RED)
+    _ci_on(made, green, GREEN)
+    made.run()
+    assert made.head(made.checkout) == green and made.held_back()["commit"] == head
+
+
+def test_a_running_head_with_no_green_commit_within_the_look_back_is_held_as_before(made: Made, monkeypatch) -> None:
+    monkeypatch.setattr(gate, "GREEN_ANCESTOR_LOOKBACK", 2)
+    made.declare(require_ci=True, url=GITHUB)
+    before = made.head(made.checkout)
+    green, _, _, head = _push_heads(made, 4)
+    _ci_on(made, head, RUNNING)
+    _ci_on(made, green, GREEN)
+    lines, failures = made.run()
+    assert failures == 0 and made.head(made.checkout) == before
+    assert len(lines) == 1 and lines[0].startswith(f"held    tools/tool: {head[:7]} not taken: ")
+    assert made.held_back()["why"] == "ci-pending"
+    assert f"/commits/{green}/check-runs" not in made.ci_log.read_text()
+
+
+def test_a_red_head_is_not_looked_behind_for_a_green_commit(made: Made) -> None:
+    made.declare(require_ci=True, url=GITHUB)
+    before = made.head(made.checkout)
+    green, head = _push_heads(made, 2)
+    _ci_on(made, head, RED)
+    _ci_on(made, green, GREEN)
+    made.run()
+    assert made.head(made.checkout) == before and made.held_back()["why"] == "ci-red"
+    assert f"/commits/{green}/check-runs" not in made.ci_log.read_text()
+
+
+def test_a_commit_taken_behind_a_running_head_is_checked_in_a_fresh_checkout_of_itself(made: Made, tmp_path) -> None:
+    made.declare(require_ci=True, url=GITHUB, verify=(("sh", "-c", f'cat backend/app.py > "{tmp_path}/seen"'),))
+    green, head = _push_heads(made, 2)
+    _ci_on(made, head, RUNNING)
+    _ci_on(made, green, GREEN)
+    made.run()
+    assert (tmp_path / "seen").read_text() == "a = 2\n" and made.head(made.checkout) == green
 
 
 def test_a_merge_commit_without_runs_of_its_own_is_judged_by_the_pull_request_that_made_it(made: Made) -> None:

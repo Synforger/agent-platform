@@ -194,15 +194,14 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
     if head != target:
         if subprocess.run(["git", "merge-base", "--is-ancestor", head, target], cwd=checkout).returncode != 0:
             return lines + [f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"]
-        blocked = _may_not_take(platform, repo, checkout, target, entry, held_before, now, gh=gh)
-        if blocked is not None:
-            lines += blocked
-        else:
-            _git(checkout, "merge", "-q", "--ff-only", target)
-            changed = _git(checkout, "diff", "--name-only", head, target).splitlines()
+        take, notes = _commit_to_take(platform, repo, checkout, head, target, entry, held_before, now, gh=gh)
+        lines += notes
+        if take is not None:
+            _git(checkout, "merge", "-q", "--ff-only", take)
+            changed = _git(checkout, "diff", "--name-only", head, take).splitlines()
             owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
-            lines.append(f"pulled  {repo.path} {head[:7]}..{target[:7]} ({len(changed)} files)")
-            entry["applied"] = target
+            lines.append(f"pulled  {repo.path} {head[:7]}..{take[:7]} ({len(changed)} files)")
+            entry["applied"] = take
             came_from = head
     elif held_before and held_before["why"] == HELD_ACTIVATE and held_before.get("commit") == head and repo.activate:
         # Someone brought the checkout to the commit whose activation failed: say whether it works now.
@@ -233,23 +232,45 @@ def _applied_base(checkout: Path, applied: str | None, head: str) -> str:
     return applied if descends else head
 
 
-def _may_not_take(platform: Platform, repo: RepoEntry, checkout: Path, target: str, entry: dict,
-                  held_before: dict | None, now: str, *, gh: str) -> list[str] | None:
-    """The lines to print when the new head may not be taken (the reason is written into `entry`); None when it may."""
-    if held_before and held_before.get("commit") == target and held_before["why"] in (HELD_VERIFY, HELD_ACTIVATE):
-        # It was refused on this very commit: not run again until the head moves.
+def _commit_to_take(platform: Platform, repo: RepoEntry, checkout: Path, head: str, target: str, entry: dict,
+                    held_before: dict | None, now: str, *, gh: str) -> tuple[str | None, list[str]]:
+    """The commit to move the checkout to, and the lines to print; the commit is None when nothing may be taken.
+
+    That is the new head `target`, or, while the Actions of `target` are still running, the newest commit behind it
+    whose Actions are green. The reason for taking less or nothing is written into `entry`.
+    """
+    take = target
+    notes: list[str] = []
+    if _refused_before(held_before, take):
         entry["held_back"] = held_before
-        return []
+        return None, []
     if repo.require_ci:
         state, reason = gate.ci_of(repo.url, target, checkout, gh=gh)
-        if state != ci_state.GREEN:
-            why = {ci_state.RED: HELD_CI_RED, ci_state.PENDING: HELD_CI_PENDING}.get(state, HELD_CI_UNKNOWN)
-            return _hold_back(repo, target, why, reason, entry, held_before, now)
+        if state == ci_state.PENDING:
+            green = gate.newest_green(repo.url, target, head, checkout, gh=gh)
+            if green is None:
+                return None, _hold_back(repo, target, HELD_CI_PENDING, reason, entry, held_before, now)
+            take, green_reason = green
+            detail = f"{reason}; moved to the newest green commit {take[:7]} behind it ({green_reason})"
+            entry["held_back"], _ = _held(HELD_CI_PENDING, target, detail, held_before, now)
+            notes = [f"partial {repo.path}: head {target[:7]} is still running, so moved to {take[:7]}, "
+                     f"the newest commit behind it with green Actions"]
+            if _refused_before(held_before, take):
+                entry["held_back"] = held_before
+                return None, []
+        elif state != ci_state.GREEN:
+            why = HELD_CI_RED if state == ci_state.RED else HELD_CI_UNKNOWN
+            return None, _hold_back(repo, target, why, reason, entry, held_before, now)
     if repo.verify:
-        failure = gate.verify(checkout, repo.name, target, repo.verify, platform)
+        failure = gate.verify(checkout, repo.name, take, repo.verify, platform)
         if failure:
-            return _hold_back(repo, target, HELD_VERIFY, f"verify failed: {failure}", entry, held_before, now)
-    return None
+            return None, _hold_back(repo, take, HELD_VERIFY, f"verify failed: {failure}", entry, held_before, now)
+    return take, notes
+
+
+def _refused_before(held_before: dict | None, commit: str) -> bool:
+    """Whether `commit` was refused for failing its checks or its activation: not run again until the head moves."""
+    return bool(held_before) and held_before.get("commit") == commit and held_before["why"] in (HELD_VERIFY, HELD_ACTIVATE)
 
 
 def _hold_back(repo: RepoEntry, target: str, why: str, detail: str, entry: dict, held_before: dict | None,
