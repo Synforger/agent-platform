@@ -1,4 +1,5 @@
 """Made-up manifests, remotes, homes and platform roots shared by the tests."""
+import os
 import subprocess
 from pathlib import Path
 
@@ -65,6 +66,13 @@ def remote(base: Path, name: str, branch: str, files: dict[str, str]) -> str:
     bare = base / f"{name}.git"
     git("clone", "-q", "--bare", str(work), str(bare))
     return f"file://{bare}"
+
+
+@pytest.fixture(autouse=True)
+def no_machine_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cut every test off this machine's git config: its hooksPath hook made each throwaway commit and push slow."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture(autouse=True)
