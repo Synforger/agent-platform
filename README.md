@@ -237,6 +237,8 @@ bin/platform reload com.example.tool   # reload or install now, whatever update 
 
 Each run of `update` ends by cutting the services' logs: every `StandardOutPath` and `StandardErrorPath` of an installed plist of a declared service that has reached 5 MB is copied to `<log>.1` (with the log's permissions) and emptied in place, and the earlier pieces move up to `<log>.3`; the one past it is dropped. launchd opens these files for appending, so the service goes on writing from the start of the same file and nothing restarts; lines written between the copy and the emptying are lost. A line `rotate  <log>` says which were cut.
 
+Every run that took the lock also adds one line to `state/platform/logs/update-timing.jsonl`, `{"at": ..., "total_s": ..., "stages": [{"repo": ..., "stage": ..., "s": ...}, ...]}`, with the seconds of each stage of each repository (`inspect`, `fetch`, `gate`, `verify`, `move`, each step, `hold`, `restart`) and of the run itself (`lock`, `reload`, `rotate`; `repo` is null), also for a run that did nothing and so left no line in `update.out`. The file is cut like the services' logs, at 1 MB with three earlier pieces beside it. A repository that was skipped (not cloned, frozen, on another branch) has no `fetch`, and one whose head did not move has no `gate`.
+
 ## Permissions
 
 macOS asks for a permission (screen recording, files, the microphone, ...) in the name of the process launchd started, and everything that process starts, down to a terminal and the commands typed in it, is judged under that name. Started directly, a Python service makes that name a Python whose path and signature change with each release, so each Python update asks for every permission again and leaves an old row in System Settings.

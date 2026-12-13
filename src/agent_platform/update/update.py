@@ -15,6 +15,7 @@ still with `freeze`. What was held back, and why, is in the record.
 """
 import shutil
 import subprocess
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -23,7 +24,8 @@ from agent_platform._common import launchd
 from agent_platform.build.build import BuildError, prepare_repo, sync_env
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
-from agent_platform.update import lock as update_lock, log_rotation, record as update_record, service_reload
+from agent_platform.update import (lock as update_lock, log_rotation, record as update_record, service_reload,
+                                   timing_log)
 from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, steps
 from agent_platform.update._internal.timeline import Timeline
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
@@ -46,6 +48,17 @@ HELD_CI_PENDING = "ci-pending"
 HELD_CI_UNKNOWN = "ci-unknown"
 HELD_VERIFY = "verify-failed"
 HELD_ACTIVATE = "activate-failed"
+# The stages whose seconds go into the timing log besides the steps (steps.py names those): the ones of a repository,
+# and the ones of the run.
+STAGE_INSPECT = "inspect"
+STAGE_FETCH = "fetch"
+STAGE_GATE = "gate"
+STAGE_VERIFY = "verify"
+STAGE_MOVE = "move"
+STAGE_HOLD = "hold"
+STAGE_LOCK = "lock"
+STAGE_RELOAD = "reload"
+STAGE_ROTATE = "rotate"
 
 
 class UpdateError(RuntimeError):
@@ -66,33 +79,49 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
     """Update every repository marked `auto_update`, install the services newly declared and reload those whose plist
     changed, then cut the services' logs that grew too large; return the lines and the failures.
 
-    A repository with nothing to do adds no line. Only one update runs at a time on a platform. `reload_manifest` reads
+    A repository with nothing to do adds no line. Only one update runs at a time on a platform. Each run that took
+    the lock adds one line to the timing log (timing_log.py), with the seconds of each stage, a line or not. `reload_manifest` reads
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
     given is used. A list given as `seconds` is filled with the seconds the stage of each returned line took (see
     `with_seconds`).
     """
     timeline = Timeline()
     try:
-        with update_lock.hold(platform):
+        with ExitStack() as held:
+            with timeline.measure(None, STAGE_LOCK):
+                held.enter_context(update_lock.hold(platform))
             record = update_record.load(platform)
             uv = shutil.which("uv") or "uv"
             try:
                 failures = _update_repos(manifest, platform, record["repos"], timeline, launchctl=launchctl, uv=uv,
                                          gh=gh)
-                more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
-                                                launchctl=launchctl, uv=uv)
+                with timeline.measure(None, STAGE_RELOAD):
+                    more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
+                                                    launchctl=launchctl, uv=uv)
                 timeline.add(more)
             finally:
                 update_record.save(platform, record)
-            rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
+            with timeline.measure(None, STAGE_ROTATE):
+                rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
             timeline.add(rotated)
-            failures += failed + rotate_failed
+            failures += failed + rotate_failed + _write_timing(platform, timeline)
     except update_lock.UpdateRunningError:
         timeline.add(["skip    another update is running"])
         failures = 0
     if seconds is not None:
         seconds[:] = timeline.seconds
     return timeline.lines, failures
+
+
+def _write_timing(platform: Platform, timeline: Timeline) -> int:
+    """Add this run's line to the timing log; a file that cannot be written is a line and a failure, not a stop."""
+    try:
+        timing_log.append(platform, at=datetime.now().astimezone().isoformat(timespec="seconds"),
+                          total_s=timeline.elapsed_s(), stage_times=timeline.stage_times)
+    except OSError as error:
+        timeline.add([f"failed  {timing_log.TIMING_FILE}: not written: {error}"])
+        return 1
+    return 0
 
 
 def with_seconds(lines: list[str], seconds: list[float], total_s: float) -> list[str]:
@@ -200,14 +229,17 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
         entry["held_back"], fresh = _held(HELD_FROZEN, None, repo.freeze, held_before, now)
         timeline.add([f"frozen  {repo.path}: {repo.freeze}"] if fresh else [])
         return
-    branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
+    with timeline.measure(repo.name, STAGE_INSPECT):
+        branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
+        has_local_changes = branch == repo.branch and bool(_git(checkout, "status", "--porcelain", "--untracked-files=no"))
     if branch != repo.branch:
         timeline.add([f"skip    {repo.path}: on {branch}, not {repo.branch}"])
         return
-    if _git(checkout, "status", "--porcelain", "--untracked-files=no"):
+    if has_local_changes:
         timeline.add([f"skip    {repo.path}: local changes"])
         return
-    _fetch(checkout, repo.branch)
+    with timeline.measure(repo.name, STAGE_FETCH):
+        _fetch(checkout, repo.branch)
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = restartable(repo, manifest.services)
@@ -225,11 +257,13 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
         if subprocess.run(["git", "merge-base", "--is-ancestor", head, target], cwd=checkout).returncode != 0:
             timeline.add([f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"])
             return
-        take, notes = _commit_to_take(platform, repo, checkout, head, target, entry, held_before, now, gh=gh)
+        take, notes = _commit_to_take(platform, repo, checkout, head, target, entry, held_before, now, timeline,
+                                      gh=gh)
         timeline.add(notes)
         if take is not None:
-            _git(checkout, "merge", "-q", "--ff-only", take)
-            changed = _git(checkout, "diff", "--name-only", head, take).splitlines()
+            with timeline.measure(repo.name, STAGE_MOVE):
+                _git(checkout, "merge", "-q", "--ff-only", take)
+                changed = _git(checkout, "diff", "--name-only", head, take).splitlines()
             owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
             timeline.add([f"pulled  {repo.path} {head[:7]}..{take[:7]} ({len(changed)} files)"])
             entry["applied"] = take
@@ -238,16 +272,17 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
         # Someone brought the checkout to the commit whose activation failed: say whether it works now.
         owed[:] = steps.merged(owed, [steps.ACTIVATE])
     for step in list(owed):
-        hold = _holding(step, services, manifest, checkout)
+        hold = _holding(step, services, manifest, checkout, timeline, repo.name)
         if hold:
             timeline.add([f"held    {repo.path}: restart waits while `{' '.join(hold)}` says busy"])
             break
-        if step == steps.ACTIVATE:
-            timeline.add(_activate(platform, repo, checkout, came_from, owed, owed_before, entry, held_before, now))
-        else:
-            # A restart takes one service at a time, so that each service's line says its own seconds.
-            for stage_labels in ([[label] for label in labels] if step == steps.RESTART else [labels]):
-                timeline.add(_run_step(manifest, platform, repo, step, stage_labels, launchctl=launchctl, uv=uv))
+        with timeline.measure(repo.name, step):
+            if step == steps.ACTIVATE:
+                timeline.add(_activate(platform, repo, checkout, came_from, owed, owed_before, entry, held_before, now))
+            else:
+                # A restart takes one service at a time, so that each service's line says its own seconds.
+                for stage_labels in ([[label] for label in labels] if step == steps.RESTART else [labels]):
+                    timeline.add(_run_step(manifest, platform, repo, step, stage_labels, launchctl=launchctl, uv=uv))
         owed.remove(step)
 
 
@@ -265,11 +300,13 @@ def _applied_base(checkout: Path, applied: str | None, head: str) -> str:
 
 
 def _commit_to_take(platform: Platform, repo: RepoEntry, checkout: Path, head: str, target: str, entry: dict,
-                    held_before: dict | None, now: str, *, gh: str) -> tuple[str | None, list[str]]:
+                    held_before: dict | None, now: str, timeline: Timeline, *,
+                    gh: str) -> tuple[str | None, list[str]]:
     """The commit to move the checkout to, and the lines to print; the commit is None when nothing may be taken.
 
     That is the new head `target`, or, while the Actions of `target` are still running, the newest commit behind it
-    whose Actions are green. The reason for taking less or nothing is written into `entry`.
+    whose Actions are green. The reason for taking less or nothing is written into `entry`. The seconds GitHub's
+    answers took (`gate`) and the fresh checkout's checks (`verify`) go into `timeline`.
     """
     take = target
     notes: list[str] = []
@@ -277,9 +314,10 @@ def _commit_to_take(platform: Platform, repo: RepoEntry, checkout: Path, head: s
         entry["held_back"] = held_before
         return None, []
     if repo.require_ci:
-        state, reason = gate.ci_of(repo.url, target, checkout, gh=gh)
+        with timeline.measure(repo.name, STAGE_GATE):
+            state, reason = gate.ci_of(repo.url, target, checkout, gh=gh)
+            green = gate.newest_green(repo.url, target, head, checkout, gh=gh) if state == ci_state.PENDING else None
         if state == ci_state.PENDING:
-            green = gate.newest_green(repo.url, target, head, checkout, gh=gh)
             if green is None:
                 return None, _hold_back(repo, target, HELD_CI_PENDING, reason, entry, held_before, now)
             take, green_reason = green
@@ -294,7 +332,8 @@ def _commit_to_take(platform: Platform, repo: RepoEntry, checkout: Path, head: s
             why = HELD_CI_RED if state == ci_state.RED else HELD_CI_UNKNOWN
             return None, _hold_back(repo, target, why, reason, entry, held_before, now)
     if repo.verify:
-        failure = gate.verify(checkout, repo.name, take, repo.verify, platform)
+        with timeline.measure(repo.name, STAGE_VERIFY):
+            failure = gate.verify(checkout, repo.name, take, repo.verify, platform)
         if failure:
             return None, _hold_back(repo, take, HELD_VERIFY, f"verify failed: {failure}", entry, held_before, now)
     return take, notes
@@ -336,14 +375,19 @@ def _activate(platform: Platform, repo: RepoEntry, checkout: Path, came_from: st
                       f"{'' if again is None else ' (activating that failed too)'}: {failure}")
 
 
-def _holding(step: str, services: list[ServiceEntry], manifest: Manifest, checkout: Path) -> tuple[str, ...]:
-    """The command that says a service the restart would take down is busy, or an empty tuple when none does."""
+def _holding(step: str, services: list[ServiceEntry], manifest: Manifest, checkout: Path, timeline: Timeline,
+             repo_name: str) -> tuple[str, ...]:
+    """The command that says a service the restart would take down is busy, or an empty tuple when none does.
+
+    Asking runs the hold commands, which may take their time, so a restart's asking is a stage (`hold`) of `timeline`.
+    """
     if step != steps.RESTART:
         return ()
-    for service in services:
-        hold = steps.hold_for(service, manifest)
-        if hold and busy.is_busy(hold, checkout):
-            return hold
+    with timeline.measure(repo_name, STAGE_HOLD):
+        for service in services:
+            hold = steps.hold_for(service, manifest)
+            if hold and busy.is_busy(hold, checkout):
+                return hold
     return ()
 
 
