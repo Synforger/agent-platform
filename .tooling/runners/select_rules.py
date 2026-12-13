@@ -2,7 +2,7 @@
 
 Nothing here touches a file, git or a process, so a test calls `choose` directly. Used by select_tests.py (which reads
 the repository and prints the report this module writes) and by run_bats.py (which reads that report and the
-declaration of the tests that run alone).
+declaration of the tests that run alone or unsplit).
 
 An area is one line of `.tooling/repo/test-areas.txt`; its name is the path of its table. The declaration of what
 else decides a selection is `.tooling/repo/test-select.txt`, one line each:
@@ -12,6 +12,7 @@ else decides a selection is `.tooling/repo/test-select.txt`, one line each:
   all             a change here runs every test: the shared fixtures, the runner, the Taskfile, the lock files
   docs            a change here needs no test
   alone           the test file cannot run beside another: it runs by itself after the others
+  whole           the tests of the file share state: run_bats.py runs the file as one, never split into groups
   input <table>   a change here also runs the area whose table is <table>
 
 The globs are written from the repository's root; `**` matches any number of folders, `*` stays inside one.
@@ -36,7 +37,7 @@ FIELD_COUNT = 2
 # A selection names this many of the paths that run everything; the rest is a count.
 NOTE_PATH_COUNT = 5
 INPUT_WORD = "input"
-DECLARATION_WORDS = ("all", "docs", "alone")
+DECLARATION_WORDS = ("all", "docs", "alone", "whole")
 SUMMARY_LINE = re.compile(
     rf"^{re.escape(SUMMARY_PREFIX)}kind=(?P<kind>none|part|all) areas=(?P<areas>\S+) files=(?P<files>\d+)$")
 
@@ -47,6 +48,7 @@ class Declaration(NamedTuple):
     everything: tuple[str, ...] = ()
     docs: tuple[str, ...] = ()
     alone: tuple[str, ...] = ()
+    whole: tuple[str, ...] = ()
     inputs: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
@@ -134,7 +136,7 @@ def parse_declaration(text: str, source: str) -> tuple[Declaration, list[str]]:
             findings.append(f"{source}:{number}: <what> is {', '.join(DECLARATION_WORDS)} or `{INPUT_WORD} <table>`: "
                             f"{fields[0]}")
     declaration = Declaration(tuple(words["all"]), tuple(words["docs"]), tuple(words["alone"]),
-                              tuple((table, tuple(globs)) for table, globs in inputs.items()))
+                              tuple(words["whole"]), tuple((table, tuple(globs)) for table, globs in inputs.items()))
     return declaration, findings
 
 
