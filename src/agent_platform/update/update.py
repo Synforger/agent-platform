@@ -17,8 +17,11 @@ import os
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -28,7 +31,7 @@ from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.update import (lock as update_lock, log_rotation, record as update_record, service_reload,
                                    timing_log)
-from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, steps
+from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, order, steps
 from agent_platform.update._internal.timeline import Timeline
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
 
@@ -162,41 +165,125 @@ def restartable(repo: RepoEntry, services: tuple[ServiceEntry, ...]) -> list[Ser
     return [service for service in services if service.tool == repo.name and service.keep_alive and not service.stopped]
 
 
+@dataclass
+class _RepoRun:
+    """One repository's turn in a run: its record, and the lines it made before its turn came."""
+
+    repo: RepoEntry
+    earlier: dict
+    owed: list[str]
+    entry: dict
+    now: str
+    # What a repository made before it failed is not kept, as the lines of a failed update never were.
+    made: Timeline
+    # Looked at and ready to fetch; False for one that was left alone, or failed, in the look.
+    fetching: bool = False
+
+
+@dataclass(frozen=True)
+class _Fetched:
+    """What one repository's fetch came to, made on its own thread: its seconds, the seconds the first try took when a
+    second one fetched, and the error when it failed."""
+
+    seconds: float
+    first_try_s: float | None = None
+    error: FetchError | None = None
+
+
 def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict], timeline: Timeline, *,
                   launchctl: str, uv: str, gh: str) -> int:
-    """Update each auto-updated repository in turn and return the failures; `repos` is the record's `repos` part and
-    is updated in place, and the lines go into `timeline`."""
+    """Update each auto-updated repository and return the failures; `repos` is the record's `repos` part and is
+    updated in place, and the lines go into `timeline`.
+
+    Each repository is looked at first, then the fetches of those to take are all made at once, since a fetch is
+    seconds of waiting on the network and none needs another's. Then they are taken one at a time, in the order
+    order.py gives: a branch with a new head first, the newest head first.
+    """
+    runs = {repo.name: _start_run(repo, repos) for repo in manifest.repos if repo.auto_update}
     failures = 0
-    for repo in manifest.repos:
-        if not repo.auto_update:
-            continue
-        earlier = repos.get(repo.name, {})
-        owed = list(earlier.get("owed", []))
-        entry = {"owed": owed, "error": None, "fetch_failures": 0, "applied": earlier.get("applied")}
-        now = datetime.now().astimezone().isoformat(timespec="seconds")
-        # What a repository made before it failed is not kept, as the lines of a failed update never were.
-        made = Timeline()
-        try:
-            _update_repo(manifest, platform, repo, owed, entry, earlier.get("held_back"), now, made,
-                         launchctl=launchctl, uv=uv, gh=gh)
-            timeline.add_all(made)
-        except FetchError as error:
-            _count_fetch_failure(entry, earlier, error, now)
-            if entry["fetch_failures"] < FETCH_FAILURES_ALLOWED:
-                made.replace_with([f"skip    {repo.path}: fetch failed ({error.kind}): {error} (tried again next run)"])
-            else:
-                failures += 1
-                made.replace_with([f"failed  {repo.path}: fetch failed ({error.kind}): {error} "
-                                   f"({entry['fetch_failures']} runs in a row)"])
-            timeline.add_all(made)
-        except UpdateError as error:
-            failures += 1
-            entry["error"] = str(error)
-            made.replace_with([f"failed  {repo.path}: {error} (left for the next run: {', '.join(owed) or 'nothing'})"])
-            timeline.add_all(made)
-        entry["checked_at"] = now
-        repos[repo.name] = entry
+    for run in runs.values():
+        failures += _attempt(run, partial(_look_at, platform, run))
+    fetching = [run for run in runs.values() if run.fetching]
+    fetched = _fetch_all(platform, fetching)
+    for run in fetching:
+        run.made.record(run.repo.name, STAGE_FETCH, fetched[run.repo.name].seconds)
+    committed_at = _new_head_times(platform, [run for run in fetching if fetched[run.repo.name].error is None])
+    for name in order.processing_order(list(runs), committed_at):
+        run = runs[name]
+        if run.fetching:
+            run.made.resume()
+            failures += _attempt(run, partial(_update_repo, manifest, platform, run, fetched[name],
+                                              launchctl=launchctl, uv=uv, gh=gh))
+        timeline.add_all(run.made)
+        run.entry["checked_at"] = run.now
+        repos[name] = run.entry
     return failures
+
+
+def _start_run(repo: RepoEntry, repos: dict[str, dict]) -> _RepoRun:
+    """The turn of one repository, from what the record holds of it."""
+    earlier = repos.get(repo.name, {})
+    owed = list(earlier.get("owed", []))
+    entry = {"owed": owed, "error": None, "fetch_failures": 0, "applied": earlier.get("applied")}
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    return _RepoRun(repo=repo, earlier=earlier, owed=owed, entry=entry, now=now, made=Timeline())
+
+
+def _attempt(run: _RepoRun, work: Callable[[], None]) -> int:
+    """Do one part of a repository's turn; a failure of the update becomes the repository's line and, when it counts,
+    a failure (returned as 1), and the repository takes no further part."""
+    try:
+        work()
+    except FetchError as error:
+        run.fetching = False
+        _count_fetch_failure(run.entry, run.earlier, error, run.now)
+        if run.entry["fetch_failures"] < FETCH_FAILURES_ALLOWED:
+            run.made.replace_with([f"skip    {run.repo.path}: fetch failed ({error.kind}): {error} (tried again next run)"])
+            return 0
+        run.made.replace_with([f"failed  {run.repo.path}: fetch failed ({error.kind}): {error} "
+                               f"({run.entry['fetch_failures']} runs in a row)"])
+        return 1
+    except UpdateError as error:
+        run.fetching = False
+        run.entry["error"] = str(error)
+        run.made.replace_with([f"failed  {run.repo.path}: {error} "
+                               f"(left for the next run: {', '.join(run.owed) or 'nothing'})"])
+        return 1
+    return 0
+
+
+def _fetch_all(platform: Platform, runs: list[_RepoRun]) -> dict[str, _Fetched]:
+    """Fetch the branch of each repository at once, on a thread each, and return what each came to by name."""
+    if not runs:
+        return {}
+    with ThreadPoolExecutor(max_workers=len(runs)) as pool:
+        futures = {run.repo.name: pool.submit(_fetch_timed, platform.repo_dir(run.repo), run.repo.branch) for run in runs}
+    return {name: future.result() for name, future in futures.items()}
+
+
+def _fetch_timed(checkout: Path, branch: str) -> _Fetched:
+    """`_fetch` with its seconds; a failed fetch is returned, not raised, to be told in the repository's turn."""
+    started = time.monotonic()
+    try:
+        first_try_s = _fetch(checkout, branch)
+    except FetchError as error:
+        return _Fetched(time.monotonic() - started, error=error)
+    return _Fetched(time.monotonic() - started, first_try_s)
+
+
+def _new_head_times(platform: Platform, runs: list[_RepoRun]) -> dict[str, int]:
+    """For each fetched repository whose branch now has a head the checkout is not at, the time that commit was made.
+    One that cannot be asked is left out, and says why in its own turn."""
+    committed_at: dict[str, int] = {}
+    for run in runs:
+        checkout = platform.repo_dir(run.repo)
+        try:
+            target = _git(checkout, "rev-parse", f"refs/remotes/origin/{run.repo.branch}")
+            if target != _git(checkout, "rev-parse", "HEAD"):
+                committed_at[run.repo.name] = int(_git(checkout, "log", "-1", "--format=%ct", target))
+        except (UpdateError, ValueError):
+            continue
+    return committed_at
 
 
 def _count_fetch_failure(entry: dict, earlier: dict, error: FetchError, now: str) -> None:
@@ -221,20 +308,16 @@ def _reload_services(manifest: Manifest, platform: Platform, services: dict[str,
     return service_reload.reload_services(current, platform, services, launchctl=launchctl, uv=uv, waits=_waits())
 
 
-def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: list[str], entry: dict,
-                 held_before: dict | None, now: str, timeline: Timeline, *, launchctl: str, uv: str,
-                 gh: str) -> None:
-    """Move one checkout forward and run the steps it owes; `owed` is left holding what is still to do.
-
-    `entry` is the repository's record for this run: what is held back is written into it, from `held_before`. The
-    lines go into `timeline`, each stage (the fetch and the move, then every step) with its own seconds.
-    """
+def _look_at(platform: Platform, run: _RepoRun) -> None:
+    """Look at one checkout before anything is fetched: say so when it is left alone (not cloned, frozen, on another
+    branch, local changes), else mark it as one to fetch."""
+    repo, timeline = run.repo, run.made
     checkout = platform.repo_dir(repo)
     if not (checkout / ".git").exists():
         timeline.add([f"skip    {repo.path}: not cloned"])
         return
     if repo.freeze:
-        entry["held_back"], fresh = _held(HELD_FROZEN, None, repo.freeze, held_before, now)
+        run.entry["held_back"], fresh = _held(HELD_FROZEN, None, repo.freeze, run.earlier.get("held_back"), run.now)
         timeline.add([f"frozen  {repo.path}: {repo.freeze}"] if fresh else [])
         return
     with timeline.measure(repo.name, STAGE_INSPECT):
@@ -246,10 +329,23 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
     if has_local_changes:
         timeline.add([f"skip    {repo.path}: local changes"])
         return
-    with timeline.measure(repo.name, STAGE_FETCH):
-        first_try_s = _fetch(checkout, repo.branch)
-    if first_try_s is not None:
-        timeline.add([f"retried {repo.path}: fetch failed ({fetch_errors.CONNECTION}) in {first_try_s:.0f}s, fetched again"])
+    run.fetching = True
+
+
+def _update_repo(manifest: Manifest, platform: Platform, run: _RepoRun, fetched: _Fetched, *, launchctl: str,
+                 uv: str, gh: str) -> None:
+    """Move one fetched checkout forward and run the steps it owes; `run.owed` is left holding what is still to do.
+
+    `run.entry` is the repository's record for this run: what is held back is written into it, from what the record
+    held before. The lines go into `run.made`, each stage (the move, then every step) with its own seconds.
+    """
+    repo, owed, entry, now, timeline = run.repo, run.owed, run.entry, run.now, run.made
+    held_before = run.earlier.get("held_back")
+    checkout = platform.repo_dir(repo)
+    if fetched.error:
+        raise fetched.error
+    if fetched.first_try_s is not None:
+        timeline.add([f"retried {repo.path}: fetch failed ({fetch_errors.CONNECTION}) in {fetched.first_try_s:.0f}s, fetched again"])
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = restartable(repo, manifest.services)

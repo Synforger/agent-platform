@@ -53,6 +53,16 @@ class Timeline:
         self.stage_times += other.stage_times
         self._ended = self._clock()
 
+    def record(self, repo: str | None, stage: str, seconds: float) -> None:
+        """Add the seconds of a stage that was measured elsewhere (on another thread), as `measure` would have."""
+        self.stage_times.append(StageTime(repo, stage, seconds))
+
+    def resume(self) -> None:
+        """Count from now as though the stages measured so far were all the time spent: the wait for other work
+        since they ended counts neither in the seconds of the next line nor in a `replace_with`."""
+        spent_s = sum(each.seconds for each in self.stage_times)
+        self._started = self._ended = self._clock() - spent_s
+
     @contextmanager
     def measure(self, repo: str | None, stage: str) -> Iterator[None]:
         """Measure the body as the stage `stage` of `repo`, also when it raises. It adds no line and takes no part of
