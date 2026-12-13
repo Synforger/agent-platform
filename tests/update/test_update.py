@@ -1,5 +1,6 @@
 """`platform update` against a made-up remote and a made-up launchctl: what moves, what runs, what waits."""
 import dataclasses
+import re
 
 from agent_platform.core.manifest import ServiceEntry
 from agent_platform.update import update
@@ -165,3 +166,17 @@ def test_a_move_to_the_commit_behind_a_running_head_builds_and_restarts_as_any_m
     lines, failures = made.run()
     assert failures == 0 and made.head(made.checkout) == green
     assert made.built.read_text() == "built\n" and len(made.restarts()) == 1 and lines[-1] == "restart com.example.tool"
+
+
+def test_every_line_of_the_log_ends_with_the_seconds_of_its_stage_and_a_last_line_gives_the_whole_run(made: Made) -> None:
+    made.push({"backend/app.py": "a = 2\n"})
+    seconds: list[float] = []
+    lines, failures = update.update(made.manifest, made.platform, launchctl=str(made.launchctl), gh=str(made.gh),
+                                    seconds=seconds)
+    assert failures == 0 and [line.split()[0] for line in lines] == ["pulled", "prepare", "restart"]
+    assert len(seconds) == len(lines) and all(took >= 0 for took in seconds)
+    stamped = update.with_seconds(lines, seconds, 12.34)
+    assert all(re.search(r" \(\d+\.\ds\)$", line) for line in stamped)
+    assert stamped[:3] == [f"{line} ({took:.1f}s)" for line, took in zip(lines, seconds)]
+    assert stamped[-1] == "total   platform update (12.3s)"
+    assert update.with_seconds([], [], 1.0) == []

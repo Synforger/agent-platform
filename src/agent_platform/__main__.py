@@ -6,6 +6,7 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -80,10 +81,13 @@ def main(argv: list[str] | None = None) -> int:
         return _records(args.direction, args.plan, manifest, platform, launchctl)
     if args.command in ("update", "reload"):
         if args.command == "update":
+            started = time.monotonic()
+            seconds: list[float] = []
             lines, failures = update_step.update(
                 manifest, platform, launchctl=launchctl, gh=os.environ.get("PLATFORM_GH", "gh"),
                 reload_manifest=lambda: load(Path(args.manifest).expanduser() if args.manifest else MANIFEST_DIR,
-                                             platform.root / PERSONAL_DIR))
+                                             platform.root / PERSONAL_DIR), seconds=seconds)
+            lines = update_step.with_seconds(lines, seconds, time.monotonic() - started)
         else:
             lines, failures = update_step.reload_services(args.labels, manifest, platform, launchctl=launchctl)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")

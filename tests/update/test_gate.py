@@ -159,12 +159,73 @@ def test_a_merge_commit_whose_workflows_run_on_a_push_waits_for_its_own_run(made
     made.declare(require_ci=True, url=GITHUB)
     made.push({".github/workflows/ci.yml": workflow, "backend/app.py": "a = 2\n"})
     merged = made.head(made.upstream)
-    made.ci_of_pull(176, merged, "a8f9815", GREEN)
+    made.ci_of_pull(176, merged, "a8f9815", GREEN, same_tree=False)
     made.run()
     assert made.held_back()["why"] == "ci-pending" and made.head(made.checkout) != merged
     made.ci(GREEN)
     _, failures = made.run()
     assert failures == 0 and made.head(made.checkout) == merged
+
+
+PUSH_WORKFLOW = {".github/workflows/ci.yml": "name: CI\non: [push, pull_request]\njobs: {}\n"}
+
+
+def _merged_on_push_repo(made: Made) -> str:
+    """Merge a commit into a repository whose workflows run on a push, and let the checkout know it."""
+    made.declare(require_ci=True, url=GITHUB)
+    made.push({**PUSH_WORKFLOW, "backend/app.py": "a = 2\n"})
+    git("fetch", "-q", cwd=made.checkout)
+    return made.head(made.upstream)
+
+
+def _ci_of(made: Made, commit: str) -> tuple[str, str]:
+    return gate.ci_of(GITHUB, commit, made.checkout, gh=str(made.gh))
+
+
+def test_a_merge_commit_with_no_run_yet_is_green_when_its_tree_is_that_of_the_green_pull_request(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN)
+    assert _ci_of(made, merged) == (ci_state.GREEN, "the tree of PR #176, green on its head a8f9815")
+    lines, failures = made.run()
+    assert failures == 0 and lines[0].startswith("pulled") and made.head(made.checkout) == merged
+
+
+def test_a_merge_commit_whose_tree_differs_from_the_pull_request_waits_for_its_own_run(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, same_tree=False)
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, same_tree=False, own=(RUNNING,))
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+
+
+@pytest.mark.parametrize("head_runs", [(RED,), (RUNNING,), (GREEN, ("lint", "in_progress", None)), ()])
+def test_a_pull_request_that_is_not_green_does_not_make_its_merge_commit_green(made: Made, head_runs) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", *head_runs)
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+    made.ci_of_pull(176, merged, "a8f9815cafe", *head_runs, own=(RUNNING,))
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+
+
+def test_a_merge_commit_whose_own_run_failed_is_red_even_when_the_pull_request_was_green(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, own=(RED,))
+    assert _ci_of(made, merged) == (ci_state.RED, "Actions failed: test")
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, own=(GREEN, ("lint", "completed", "failure"), ("docs", "in_progress", None)))
+    assert _ci_of(made, merged)[0] == ci_state.RED
+
+
+def test_a_merge_commit_whose_own_run_is_still_running_is_green_on_the_same_tree_as_a_green_pull_request(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, own=(RUNNING,))
+    assert _ci_of(made, merged) == (ci_state.GREEN, "the tree of PR #176, green on its head a8f9815")
+
+
+def test_a_merge_commit_is_not_green_on_a_tree_github_does_not_answer_for(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, own=(RUNNING,))
+    (made.ci_answer.parent / "tree-a8f9815cafe.json").unlink()
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
 
 
 def test_a_workflow_whose_push_is_not_an_event_does_not_wait() -> None:

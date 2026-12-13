@@ -28,7 +28,8 @@ class RepoEntry:
     restart_on: tuple[str, ...] = ()
     restart_ignore: tuple[str, ...] = ()
     hold_restart: tuple[str, ...] = ()
-    # Only a head whose GitHub Actions have all finished green is taken.
+    # Only a head whose GitHub Actions have all finished green is taken. A head that a pull request made, with the same
+    # tree as that pull request's head whose runs are all green, counts as green without waiting for its own runs.
     require_ci: bool = False
     # Commands run in a fresh checkout of the new head before it is taken; every one must exit 0.
     verify: tuple[tuple[str, ...], ...] = ()

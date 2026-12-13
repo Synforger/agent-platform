@@ -39,10 +39,15 @@ PUSH_EVENT = re.compile(r"^\s+(?:-\s*)?push\s*(?::|$)")
 def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
     """GitHub Actions' answer for a commit of the repository at `url`: (`success`/`failure`/`pending`/`unknown`, reason).
 
+    The commit's own runs decide when they have finished. While they are still running, or when there are none yet
+    but its workflows run on a push, the answer is `success` if the commit is the one a pull request made with the
+    same tree as that pull request's head and every check run on the head is green: the merge changed nothing the
+    pull request did not already test, so the commit does not wait for the same checks again. A run of the commit
+    that already failed is never overridden. Otherwise such a commit is `pending`, since a pull request's run may
+    test only what that pull request touched and the push run tests everything.
+
     A repository whose Actions run on pull requests only has no run on the commit a merge made; that commit is then
-    judged by the runs on the head of the pull request that made it, as the agent's startup check does. When the
-    commit's own workflows run on a push, a pull request's run may test only what that pull request touched, so the
-    commit waits for its own run (`pending`) instead.
+    judged by the runs on the head of the pull request that made it, as the agent's startup check does.
     """
     name = ci_state.slug(url)
     if name is None:
@@ -51,13 +56,21 @@ def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
     if error:
         return ci_state.UNKNOWN, error
     if payload.get("check_runs"):
-        return ci_state.summarize(payload)
+        state, reason = ci_state.summarize(payload)
+        if state == ci_state.PENDING:
+            same_tree = _green_on_same_tree(gh, name, commit)
+            if same_tree:
+                return ci_state.GREEN, same_tree
+        return state, reason
     if _runs_on_push(checkout, commit):
+        same_tree = _green_on_same_tree(gh, name, commit)
+        if same_tree:
+            return ci_state.GREEN, same_tree
         return ci_state.PENDING, "no run on this commit yet, and its workflows run on a push: waiting for that run"
     pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
     if error:
         return ci_state.UNKNOWN, error
-    made_it = next((pull for pull in pulls or [] if pull.get("merge_commit_sha") == commit), None)
+    made_it = _pull_that_made(pulls, commit)
     if made_it is None:
         return ci_state.summarize(payload)
     payload, error = _gh_json(gh, f"repos/{name}/commits/{made_it['head']['sha']}/check-runs?per_page=100")
@@ -65,6 +78,39 @@ def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
         return ci_state.UNKNOWN, error
     state, reason = ci_state.summarize(payload)
     return state, f"{reason} on PR #{made_it['number']}, which made this commit"
+
+
+def _pull_that_made(pulls: object, commit: str) -> dict | None:
+    """The pull request among `pulls` whose merge made `commit`, or None."""
+    return next((pull for pull in pulls or [] if pull.get("merge_commit_sha") == commit), None)
+
+
+def _green_on_same_tree(gh: str, name: str, commit: str) -> str | None:
+    """Why `commit` needs no run of its own, or None when it does.
+
+    It needs none when it was made by a pull request whose head has the same tree and every check run of that head
+    has finished green. Any question GitHub cannot answer counts as None, so the caller keeps waiting.
+    """
+    pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
+    made_it = None if error else _pull_that_made(pulls, commit)
+    if made_it is None:
+        return None
+    head = made_it["head"]["sha"]
+    payload, error = _gh_json(gh, f"repos/{name}/commits/{head}/check-runs?per_page=100")
+    if error or ci_state.summarize(payload)[0] != ci_state.GREEN:
+        return None
+    commit_tree, head_tree = _tree_of(gh, name, commit), _tree_of(gh, name, head)
+    if commit_tree is None or commit_tree != head_tree:
+        return None
+    return f"the tree of PR #{made_it['number']}, green on its head {head[:7]}"
+
+
+def _tree_of(gh: str, name: str, commit: str) -> str | None:
+    """The tree (sha) of a commit as GitHub has it, or None when GitHub does not answer."""
+    payload, error = _gh_json(gh, f"repos/{name}/git/commits/{commit}")
+    if error or not isinstance(payload, dict):
+        return None
+    return (payload.get("tree") or {}).get("sha")
 
 
 def newest_green(url: str, head: str, base: str, checkout: Path, *, gh: str) -> tuple[str, str] | None:
