@@ -13,8 +13,10 @@ head is taken: GitHub's Actions green on it (`require_ci`), commands that pass i
 and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
 still with `freeze`. What was held back, and why, is in the record.
 """
+import os
 import shutil
 import subprocess
+import time
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +43,12 @@ STOP_WAIT_S = 30.0
 # A fetch that hangs (a half-open connection) would keep the lock and stop every later run; past this it is a failed
 # fetch of the connection kind.
 FETCH_TIMEOUT_S = 120
+# ssh waits for ever on a connection that went quiet, so a fetch is made to see one within about 15 s (the connect, then
+# the keepalives that went unanswered) and is tried once more at once, rather than sit out FETCH_TIMEOUT_S and wait for
+# the next run.
+SSH_CONNECT_TIMEOUT_S = 10
+SSH_ALIVE_INTERVAL_S = 5
+SSH_ALIVE_COUNT = 3
 # Why a repository was held back (the record's `held_back.why`).
 HELD_FROZEN = "frozen"
 HELD_CI_RED = "ci-red"
@@ -239,7 +247,9 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
         timeline.add([f"skip    {repo.path}: local changes"])
         return
     with timeline.measure(repo.name, STAGE_FETCH):
-        _fetch(checkout, repo.branch)
+        first_try_s = _fetch(checkout, repo.branch)
+    if first_try_s is not None:
+        timeline.add([f"retried {repo.path}: fetch failed ({fetch_errors.CONNECTION}) in {first_try_s:.0f}s, fetched again"])
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = restartable(repo, manifest.services)
@@ -426,16 +436,48 @@ def _waits() -> launchd.Waits:
     return launchd.Waits(stop_s=STOP_WAIT_S, start_s=START_WAIT_S, settle_s=SETTLE_S, look_s=LOOK_INTERVAL_S)
 
 
-def _fetch(checkout: Path, branch: str) -> None:
-    """Fetch the branch; a failure becomes a FetchError that says whether the connection or the login failed."""
+def _fetch(checkout: Path, branch: str) -> float | None:
+    """Fetch the branch, once more at once when the first try failed on the connection; a failure that stays becomes a
+    FetchError that says whether the connection or the login failed.
+
+    Returns None, or the seconds the failed first try took when the second one fetched.
+    """
+    environment = _fetch_environment(checkout)
+    started = time.monotonic()
+    try:
+        _fetch_once(checkout, branch, environment)
+    except FetchError as error:
+        if error.kind != fetch_errors.CONNECTION:
+            raise
+    else:
+        return None
+    first_try_s = time.monotonic() - started
+    _fetch_once(checkout, branch, environment)
+    return first_try_s
+
+
+def _fetch_once(checkout: Path, branch: str, environment: dict[str, str] | None) -> None:
+    """One `git fetch` of the branch, at most FETCH_TIMEOUT_S; a failure becomes a FetchError."""
     try:
         done = subprocess.run(["git", "fetch", "-q", "origin", branch], cwd=checkout, capture_output=True, text=True,
-                              timeout=FETCH_TIMEOUT_S)
+                              timeout=FETCH_TIMEOUT_S, env=environment)
     except subprocess.TimeoutExpired as error:
         raise FetchError(fetch_errors.CONNECTION, f"git fetch: no answer in {FETCH_TIMEOUT_S} s") from error
     if done.returncode != 0:
         raise FetchError(fetch_errors.classify(done.stderr),
                          f"git fetch: exited {done.returncode}: {done.stderr.strip()[-300:]}")
+
+
+def _fetch_environment(checkout: Path) -> dict[str, str] | None:
+    """This process's environment with the ssh options that make a quiet connection fail early, or None (leave the
+    environment as it is) when whoever runs the update has named the ssh command themselves."""
+    own_ssh = ("GIT_SSH_COMMAND", "GIT_SSH")
+    configured = subprocess.run(["git", "config", "--get", "core.sshCommand"], cwd=checkout, capture_output=True)
+    if any(name in os.environ for name in own_ssh) or configured.returncode == 0:
+        return None
+    options = (f"-o ConnectTimeout={SSH_CONNECT_TIMEOUT_S} -o ServerAliveInterval={SSH_ALIVE_INTERVAL_S} "
+               f"-o ServerAliveCountMax={SSH_ALIVE_COUNT}")
+    return os.environ | {"GIT_SSH_COMMAND": f"ssh {options}"}
 
 
 def _git(checkout: Path, *args: str) -> str:
