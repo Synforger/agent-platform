@@ -37,32 +37,24 @@ Exit codes: 0 green, 1 red, 2 a command line, selection, shard or seconds file t
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
 import bats_file  # noqa: E402
-import heavy_claim  # noqa: E402
-import load_line  # noqa: E402
-import parallel_rules  # noqa: E402
+import held_parallel  # noqa: E402
+import repo_inputs  # noqa: E402
 import select_rules  # noqa: E402
 import shards  # noqa: E402
 import split_rules  # noqa: E402
 
-SELECT_FILE = ".tooling/repo/test-select.txt"
-SECONDS_FILE = ".tooling/repo/test-seconds.txt"
-SHARD_VARIABLE = "TEST_SHARD"
-PLATFORM_VARIABLE = "AGENT_PLATFORM_ROOT"
-CLAIMS_FOLDER = Path("state/platform/heavy-claims")
 PARALLEL_FIELD = "parallel="
 TEST_LINE = re.compile(r"^\s*@test\b", re.MULTILINE)
 SLOWEST_COUNT = 10
@@ -81,27 +73,6 @@ def missing_program() -> str | None:
     return None
 
 
-@contextlib.contextmanager
-def held_parallel(requested_jobs: int | None) -> Iterator[int]:
-    """The files to run at a time, claimed on the machine's platform folder while the run lasts when there is one."""
-    cores = os.cpu_count() or 1
-    platform = os.environ.get(PLATFORM_VARIABLE, "")
-    if not platform:
-        yield requested_jobs or cores
-        return
-    platform_root = Path(platform)
-    if requested_jobs:
-        def choose(claimed_by_others: int) -> int:
-            return requested_jobs
-    else:
-        line_state = load_line.read_line_state(platform_root)
-
-        def choose(claimed_by_others: int) -> int:
-            return parallel_rules.choose_parallel(cores, cores, line_state, claimed_by_others)
-    with heavy_claim.HeavyClaim(platform_root / CLAIMS_FOLDER, choose) as claim:
-        yield claim.parallel
-
-
 def expand(paths: list[str]) -> list[str]:
     """The bats files named, a folder standing for the files under it."""
     files: list[str] = []
@@ -109,25 +80,6 @@ def expand(paths: list[str]) -> list[str]:
         folder = Path(path)
         files += sorted(str(found) for found in folder.rglob("*.bats")) if folder.is_dir() else [path]
     return files
-
-
-def read_declaration(root: Path) -> select_rules.Declaration:
-    """What the repository declares of its tests; nothing when it has no declaration."""
-    declaration = root / SELECT_FILE
-    if not declaration.is_file():
-        return select_rules.Declaration()
-    return select_rules.parse_declaration(declaration.read_text(encoding="utf-8"), SELECT_FILE)[0]
-
-
-def repo_path(path: str, root: Path) -> str:
-    """The path as the seconds file names it: from the repository's root when it lies inside it."""
-    absolute = Path(path).absolute()
-    return absolute.relative_to(root.absolute()).as_posix() if absolute.is_relative_to(root.absolute()) else path
-
-
-def read_seconds(path: Path, source: str) -> dict[str, float]:
-    """The seconds a weights file names; none when there is no such file."""
-    return shards.parse_seconds(path.read_text(encoding="utf-8"), source) if path.is_file() else {}
 
 
 def count_tests(path: str) -> int:
@@ -138,19 +90,9 @@ def count_tests(path: str) -> int:
         return 0
 
 
-def take_shard(files: list[str], shard: shards.Shard, root: Path) -> list[str]:
-    """The files of one shard, printing the share of the run it holds."""
-    seconds = read_seconds(root / SECONDS_FILE, SECONDS_FILE)
-    weights = {path: seconds.get(repo_path(path, root), float(count_tests(path))) for path in files}
-    taken = shards.split(weights, shard.count)[shard.index - 1]
-    print(f"bats: shard={shard.label()} runs {len(taken)} of {len(files)} files, weight "
-          f"{sum(weights[path] for path in taken):.1f} of {sum(weights.values()):.1f}", flush=True)
-    return taken
-
-
 def write_seconds(target: Path, previous: dict[str, float], results: list[bats_file.FileResult], root: Path) -> None:
     """Write each file's seconds of this run over the previous lines, dropping lines of files no longer there."""
-    current = {repo_path(result.path, root): result.seconds for result in results}
+    current = {repo_inputs.repo_path(result.path, root): result.seconds for result in results}
     seconds = shards.merge_seconds(previous, current, lambda path: (root / path).is_file())
     target.write_text(shards.format_seconds(seconds), encoding="utf-8")
     print(f"bats: wrote the seconds of {len(results)} files to {target}")
@@ -277,11 +219,14 @@ def run_all(files: list[str], declaration: select_rules.Declaration, seconds: di
             root: Path, jobs: int, environment: dict[str, str],
             bats_options: list[str]) -> tuple[list[bats_file.FileResult], int]:
     """Run the files, and the result of each and the count of files that ran again."""
-    together = [path for path in files if not select_rules.matches_any(repo_path(path, root), declaration.alone)]
-    by_themselves = [path for path in files if select_rules.matches_any(repo_path(path, root), declaration.alone)]
+    def is_alone(path: str) -> bool:
+        return select_rules.matches_any(repo_inputs.repo_path(path, root), declaration.alone)
+
+    together = [path for path in files if not is_alone(path)]
+    by_themselves = [path for path in files if is_alone(path)]
 
     def plan_groups(path: str) -> list[list[str]]:
-        named = repo_path(path, root)
+        named = repo_inputs.repo_path(path, root)
         if select_rules.matches_any(named, declaration.whole):
             return []
         return split_file(path, seconds.get(named, 0.0), split_over, environment, bats_options)
@@ -322,10 +267,11 @@ def main(argv: list[str] | None = None) -> int:
                                            "[files or folders]")
     parser.add_argument("--limit", type=int, required=True, help="seconds one test may take")
     parser.add_argument("--jobs", type=int, help="files run at a time [the CPU count, or what the load line and "
-                                                    f"the claims of ${PLATFORM_VARIABLE} leave]")
+                                                    f"the claims of ${held_parallel.PLATFORM_VARIABLE} leave]")
     parser.add_argument("--selection", help="the output of select_tests.py, from a file or `-` for the input")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="the repository's root [the current folder]")
-    parser.add_argument("--shard", help=f"run only the k-th of N shards of the files, as `k/N` [${SHARD_VARIABLE}]")
+    parser.add_argument("--shard", help="run only the k-th of N shards of the files, as `k/N` "
+                                        f"[${repo_inputs.SHARD_VARIABLE}]")
     parser.add_argument("--split-over", type=float, default=split_rules.SPLIT_OVER_SECONDS,
                         help="split a file whose recorded seconds are over this into groups of its tests; 0 splits "
                              "none [%(default)s]")
@@ -339,10 +285,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--split-over is 0 or more")
     if bool(arguments.selection) == bool(paths):
         parser.error("name the bats files or folders to run, or --selection, and not both")
-    shard_text = arguments.shard if arguments.shard is not None else os.environ.get(SHARD_VARIABLE, "")
     try:
-        shard = shards.parse_shard(shard_text) if shard_text.strip() else None
-        previous_seconds = (read_seconds(arguments.write_seconds, str(arguments.write_seconds))
+        shard = repo_inputs.read_shard(arguments.shard)
+        previous_seconds = (repo_inputs.read_seconds(arguments.write_seconds, str(arguments.write_seconds))
                             if arguments.write_seconds else {})
     except shards.ShardError as error:
         print(f"run_bats: {error}", file=sys.stderr)
@@ -359,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     files = list(selection.files) if selection else expand(paths)
     if not files and not selection:
         parser.error("no bats file under the paths named")
-    with held_parallel(arguments.jobs) as jobs:
+    with held_parallel.held_parallel(arguments.jobs) as jobs:
         return run_selection(arguments, selection, files, shard, previous_seconds, jobs, bats_options)
 
 
@@ -373,7 +318,7 @@ def run_selection(arguments: argparse.Namespace, selection: select_rules.Selecti
             print(line)
     if shard:
         try:
-            files = take_shard(files, shard, arguments.root)
+            files = repo_inputs.take_shard(files, shard, arguments.root, count_tests, "bats")
         except shards.ShardError as error:
             print(f"run_bats: {error}", file=sys.stderr)
             return EXIT_USAGE
@@ -388,11 +333,13 @@ def run_selection(arguments: argparse.Namespace, selection: select_rules.Selecti
             return EXIT_ENVIRONMENT
         environment = {**os.environ, "BATS_TEST_TIMEOUT": str(arguments.limit)}
         try:
-            seconds = read_seconds(arguments.root / SECONDS_FILE, SECONDS_FILE) if arguments.split_over else {}
+            seconds = (repo_inputs.read_seconds(arguments.root / repo_inputs.SECONDS_FILE, repo_inputs.SECONDS_FILE)
+                       if arguments.split_over else {})
         except shards.ShardError as error:
             print(f"run_bats: {error}", file=sys.stderr)
             return EXIT_USAGE
-        results, rerun_count = run_all(files, read_declaration(arguments.root), seconds, arguments.split_over,
+        declaration = repo_inputs.read_declaration(arguments.root)
+        results, rerun_count = run_all(files, declaration, seconds, arguments.split_over,
                                        arguments.root, jobs, environment, bats_options)
     print_slowest(results)
     red = [result for result in results if result.exit_code != 0]
