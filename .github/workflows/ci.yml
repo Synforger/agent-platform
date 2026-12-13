@@ -5,13 +5,14 @@ name: CI
 # a trigger to run the same `task ci` on pull requests, so external
 # contributors get a status check without owning the guard machinery.
 # A push to the repository's base branch (`base_branch` of .tooling/repo/repo-choices.yaml) runs the same
-# `task ci` with TEST_SELECT=all, so every test runs once after each merge, whatever a pull request selected.
+# `task ci` after each merge: with every test (TEST_SELECT=all), or, with `ci_push_select: diff`, with the tests the
+# push's own changes need (TEST_BASE=<the commit before the push>; see select_tests.py).
 # With `ci_shards: N` above 1 the gates run as N jobs, each with TEST_SHARD=<k>/<N>: the bats runner runs the k-th
 # of N shards of the selected test files, and the checks that are no test run in every job.
 #
 # Distributed by the template: change it in the template repository. What a
-# repository needs installed goes into .github/actions/setup/action.yml, and the
-# runner of the gates and their count of shards into .tooling/repo/repo-choices.yaml. The job that reads
+# repository needs installed goes into .github/actions/setup/action.yml, and the runner of the gates, their count
+# of shards and what a push selects into .tooling/repo/repo-choices.yaml. The job that reads
 # those choices checks out nothing else, so it reads the lines with shell in place;
 # `task pr:create` reads `base_branch` the same way.
 #
@@ -42,6 +43,7 @@ jobs:
       ci_runner: ${{ steps.read.outputs.ci_runner }}
       base_branch: ${{ steps.base.outputs.base_branch }}
       shards: ${{ steps.shards.outputs.shards }}
+      push_select: ${{ steps.push_select.outputs.push_select }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -95,6 +97,20 @@ jobs:
             while [ "${shard}" -lt "${count}" ]; do shard=$((shard + 1)); list="${list},\"${shard}/${count}\""; done
           fi
           echo "shards=[${list}]" >> "${GITHUB_OUTPUT}"
+      - name: Read what a push selects
+        id: push_select
+        run: |
+          file=.tooling/repo/repo-choices.yaml
+          select=all
+          if line="$(grep '^ci_push_select:' "${file}" 2>/dev/null)"; then
+            select="$(printf '%s\n' "${line}" \
+              | sed -nE "s/^ci_push_select:[[:space:]]*[\"']?([A-Za-z]+)[\"']?[[:space:]]*(#.*)?$/\1/p")"
+            case "${select}" in
+              diff|all) ;;
+              *) echo "::error file=${file}::ci_push_select is not diff or all: ${line}"; exit 1 ;;
+            esac
+          fi
+          echo "push_select=${select}" >> "${GITHUB_OUTPUT}"
 
   gates:
     needs: choices
@@ -148,8 +164,11 @@ jobs:
         run: python3 .tooling/template/check_drift.py
       - name: Run the local gate suite
         env:
-          # After a push to the base branch every test runs; for a pull request the tests a change needs.
-          TEST_SELECT: ${{ github.event_name == 'push' && 'all' || '' }}
+          # After a push to the base branch every test runs, or with `ci_push_select: diff` the tests the push's changes
+          # need, from the commit before the push; for a pull request the tests a change needs. A run started by hand or
+          # on a schedule has no change to select by, so it runs every test.
+          TEST_SELECT: ${{ ((github.event_name == 'push' && needs.choices.outputs.push_select == 'all') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'all' || '' }}
+          TEST_BASE: ${{ github.event_name == 'push' && needs.choices.outputs.push_select == 'diff' && github.event.before || '' }}
           # The k-th of N shards of the selected tests; empty with one job, which runs them all.
           TEST_SHARD: ${{ matrix.shard }}
         run: task ci

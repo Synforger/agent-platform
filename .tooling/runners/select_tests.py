@@ -8,7 +8,12 @@ declaration covers and the notes:
   test-select: kind=<none|part|all> areas=<area names, separated by commas, or -> files=<count>
 
 `all` also when the change cannot be read (the base branch cannot be fetched) and when `TEST_SELECT=all` is set,
-which a run of everything (the push job of ci.yml) sets. `--files` prints only the test files, for a stack whose
+which a run of everything sets (the push job of ci.yml, unless the repository chose `ci_push_select: diff`).
+`TEST_BASE=<commit>` names the commit a run starts from, and the change is then the paths that differ from that
+commit, with no fetch: the push job of ci.yml sets it to the push event's `before` when the repository chose
+`ci_push_select: diff`, so every shard job reads the same change. A `TEST_BASE` that is all zeros (a new branch) or
+that this clone does not hold reads as a change that cannot be read, so every test runs. `TEST_SELECT=all` wins
+over `TEST_BASE`. `--files` prints only the test files, for a stack whose
 runner takes a list of files; with no file selected it prints nothing, so guard an empty list before passing it on.
 `--line` prints only the one line and does not fetch: it compares with the `origin/<base_branch>` this clone has, and
 reads `all` when there is none. It is what `.tooling/repo/test-select-command` runs, for the time guard that wants the
@@ -31,6 +36,7 @@ sys.dont_write_bytecode = True
 SELECT_FILE = ".tooling/repo/test-select.txt"
 FORCE_VARIABLE = "TEST_SELECT"
 FORCE_ALL = "all"
+BASE_VARIABLE = "TEST_BASE"
 USAGE_EXIT = 2
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local-ci"))
 import check_test_contracts  # noqa: E402  (the shipped reader of the areas)
@@ -79,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         all_because = f"{FORCE_VARIABLE}={FORCE_ALL} is set"
     else:
         read = change_source.read_changes(root, change_source.read_base_branch(root),
-                                          fetch=not arguments.line)
+                                          fetch=not arguments.line, since=os.environ.get(BASE_VARIABLE) or None)
         all_because, changes = read.unreadable_reason, read.paths
     known_to_run_everything = (check_test_contracts.AREAS_FILE, SELECT_FILE, *(area.name for area in areas))
     selection = select_rules.choose(changes, areas, declaration, everything=known_to_run_everything,

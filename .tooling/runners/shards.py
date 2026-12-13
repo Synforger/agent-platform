@@ -20,7 +20,7 @@ SECONDS_DECIMALS = 1
 AGAIN_NOTE = " again by itself"
 FILE_HEADER = re.compile(
     rf"^===== (?P<path>\S(?:.*\S)?) \((?P<seconds>\d+(?:\.\d+)?)s\)(?:{re.escape(AGAIN_NOTE)})? =====$")
-RED_LINE = re.compile(r"^bats: red: (?P<path>\S(?:.*\S)?)$")
+RED_LINE = re.compile(r"^(?:bats|scripts): red: (?P<path>\S(?:.*\S)?)$")
 # A line of `gh run view --log`: the job's name, the step's name and the time, each before a tab or a space.
 RUN_LOG_LINE = re.compile(r"^(?P<job>[^\t]+)\t[^\t]*\t\d{4}-\d{2}-\d{2}T[0-9:.]+Z ?(?P<text>.*)$")
 

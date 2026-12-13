@@ -1,8 +1,9 @@
-"""Read what a change touches from git: the paths that differ from the branch it will be merged into.
+"""Read what a change touches from git: the paths that differ from the branch it will be merged into, or from a commit.
 
 Used by select_tests.py. The comparison is the work tree (staged, unstaged and new files included) against the
-merge-base with the base branch as fetched from the remote just now. When that cannot be read, the reason comes
-back instead of the paths, and the caller runs every test.
+merge-base with the base branch as fetched from the remote just now, or, when the caller names the commit a run
+starts from (`since`), against that commit as this clone has it, with no fetch. When that cannot be read, the reason
+comes back instead of the paths, and the caller runs every test.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ REPO_CHOICES = ".tooling/repo/repo-choices.yaml"
 DEFAULT_BASE_BRANCH = "develop"
 DEFAULT_REMOTE = "origin"
 FETCH_TIMEOUT_SECONDS = 30
+# The commit a push event names as its `before` when the branch is new.
+ZERO_COMMIT = re.compile(r"^0+$")
 # The same shape of a line that `task pr:create` and ci.yml read with shell.
 BASE_BRANCH_LINE = re.compile(r"^base_branch:[ \t]*[\"']?([^\"'#\s]+)[\"']?[ \t]*(#.*)?$", re.MULTILINE)
 
@@ -55,9 +58,13 @@ def fetch_base(root: Path, remote: str, base_branch: str) -> str | None:
     return None
 
 
-def read_changes(root: Path, base_branch: str, *, remote: str = DEFAULT_REMOTE, fetch: bool = True) -> ChangeSet:
+def read_changes(root: Path, base_branch: str, *, remote: str = DEFAULT_REMOTE, fetch: bool = True,
+                 since: str | None = None) -> ChangeSet:
     """The paths that differ from the merge-base with `<remote>/<base_branch>`, fetched first unless `fetch` is off
-    (then the ref as it is here, and no ref reads as unreadable)."""
+    (then the ref as it is here, and no ref reads as unreadable). With `since`, the paths that differ from that
+    commit instead: a commit that is all zeros (a new branch) or that this clone does not hold reads as unreadable."""
+    if since:
+        return read_changes_since(root, since)
     reason = fetch_base(root, remote, base_branch) if fetch else None
     if reason:
         return ChangeSet((), reason)
@@ -66,7 +73,22 @@ def read_changes(root: Path, base_branch: str, *, remote: str = DEFAULT_REMOTE, 
     base = run_git(root, "merge-base", "HEAD", f"{remote}/{base_branch}")
     if base.returncode != 0:
         return ChangeSet((), f"no common commit of HEAD and {remote}/{base_branch} (a shallow checkout?)")
-    differing = run_git(root, "diff", "--name-only", "--no-renames", "-z", base.stdout.strip())
+    return list_changes(root, base.stdout.strip())
+
+
+def read_changes_since(root: Path, since: str) -> ChangeSet:
+    """The paths that differ from the commit `since`, as this clone has it."""
+    if ZERO_COMMIT.match(since):
+        return ChangeSet((), "the run starts from no commit (a new branch)")
+    held = run_git(root, "rev-parse", "--verify", "--quiet", f"{since}^{{commit}}")
+    if held.returncode != 0:
+        return ChangeSet((), f"no commit {since} here to compare with (a shallow checkout, or a rewritten branch?)")
+    return list_changes(root, held.stdout.strip())
+
+
+def list_changes(root: Path, base_commit: str) -> ChangeSet:
+    """The paths of the work tree that differ from `base_commit`, new files included."""
+    differing = run_git(root, "diff", "--name-only", "--no-renames", "-z", base_commit)
     new = run_git(root, "ls-files", "--others", "--exclude-standard", "-z")
     if differing.returncode != 0 or new.returncode != 0:
         return ChangeSet((), "git could not list the changed paths")

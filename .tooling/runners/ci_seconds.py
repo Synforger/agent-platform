@@ -4,9 +4,9 @@ Run by hand, after a run of the gates that ran every test (a push to the base br
 
   python3 .tooling/runners/ci_seconds.py --run <run id> [--repo <owner/name>] [--write .tooling/repo/test-seconds.txt]
 
-run_bats.py heads each file's output with `===== <path> (<seconds>s) =====`, and a CI log keeps those lines. This reads
-the log of every job with `gh run view <id> --log` and takes the seconds of each file no job named red
-(`bats: red: <path>`), so a run with a red job still gives the seconds of its green files. A file run again by itself
+run_bats.py and run_scripts.py head each file's output with `===== <path> (<seconds>s) =====`, and a CI log keeps those
+lines. This reads the log of every job with `gh run view <id> --log` and takes the seconds of each file no job named red
+(`bats: red: <path>` or `scripts: red: <path>`), so a run with a red job still gives the seconds of its green files. A file run again by itself
 takes the seconds of the later run, and a file in two jobs the larger. Without --write it prints the text of the
 seconds file; --write writes it to that file, keeping a line the run did not replace when its file is still there
 under --root. Each job's count of files and sum of seconds goes to the standard error.
