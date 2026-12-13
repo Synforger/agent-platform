@@ -4,16 +4,29 @@
 The lock files at the repository root and in `frontend/` choose the tool of each language:
 
 - `uv.lock`         pip-licenses in a throwaway uv environment (run-time dependencies)
-- `pnpm-lock.yaml`  `pnpm licenses list` (production dependencies)
+- `pnpm-lock.yaml`  `pnpm licenses list` in a throwaway install of the lock (production dependencies)
 
 With a `uv.lock`, only run-time dependencies are counted, and the lock says which: the rows are the packages
 that `uv export --locked` names without uv's default groups (`dev` and any other) and without the project
 itself. Their licenses are read in a throwaway environment, so the repository's own environment is neither
-read nor changed. A lock that is behind `pyproject.toml` stops the run.
+read nor changed, and pip-licenses is told where to read a license (`--from=meta`, the license a package
+declares in its metadata), because its default changed between releases (5 printed the metadata or else the
+classifier, 6 prints both) and a table written by one release differed from the next one's.
+A lock that is behind `pyproject.toml` stops the run.
 
-Without a lock, Python reads the active environment's installed packages (pip-licenses) where one of those
-two folders declares Python dependencies (`pyproject.toml`, `requirements*.txt`, `setup.py` or `setup.cfg`),
-and Node reads `license-checker-rseidelsohn` where a `package.json` is. A language that nothing declares is
+A package's link is the URL pip-licenses prints. Where that is empty or `UNKNOWN` (pip-licenses 6 takes only the
+well-known `Project-URL` labels, so a package that labels its only URL `github` gets none), the link is one of
+the package's `Project-URL` entries in the same environment: the label `Homepage`, else `Source`, else
+`Repository` (case ignored), else the first entry. A package with none has an empty cell. The entries are read by
+running this file with `--project-urls` in that environment, which prints them as JSON.
+
+With a `pnpm-lock.yaml`, the same holds for Node: pnpm reads a license from the installed copy of the package
+and prints `Unknown` for all of them where there is no `node_modules` (a new worktree). So the lock is installed
+in a throwaway folder, and the repository's own `node_modules` is neither read nor changed.
+
+Without a lock, Python reads the active environment's installed packages (pip-licenses, with the same
+`--from=meta`) where one of those two folders declares Python dependencies (`pyproject.toml`,
+`requirements*.txt`, `setup.py` or `setup.cfg`), and Node reads `license-checker-rseidelsohn` where a `package.json` is. A language that nothing declares is
 not listed, and nothing is installed for it. A tool a lock names that is missing or fails stops
 the run, and nothing is written. Running it twice on an unchanged environment gives an identical file.
 
@@ -36,11 +49,13 @@ second pair or an end before its start stops the run with the file and line, and
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -61,10 +76,24 @@ UV_EXPORT = (
 )
 # Where the licenses are read: a fresh environment without any default dependency group. `--with-system`,
 # because pip-licenses otherwise hides itself and its own dependencies, even where the repository uses them.
-UV_PIP_LICENSES = (
-    "uv", "run", "--isolated", "--no-default-groups", "--with", "pip-licenses",
-    "pip-licenses", "--with-system", "--format", "json", "--with-urls",
-)
+UV_ENVIRONMENT = ("uv", "run", "--isolated", "--no-default-groups", "--with", "pip-licenses")
+# `--from=meta` is the license a package declares in its metadata. The default of pip-licenses 6 (`mixed`) prints
+# that and the Trove classifier together (`MIT; MIT License`, in an order that differs between 6.0 releases), and
+# the default of 5 printed one of them, so an unchanged environment gave a different table on each release.
+PIP_LICENSES_OPTIONS = ("--from=meta", "--format", "json", "--with-urls")
+UV_PIP_LICENSES = (*UV_ENVIRONMENT, "pip-licenses", "--with-system", *PIP_LICENSES_OPTIONS)
+# The same environment, asked for the `Project-URL` entries that pip-licenses does not read.
+PROJECT_URLS_FLAG = "--project-urls"
+UV_PROJECT_URLS = (*UV_ENVIRONMENT, "python", str(Path(__file__).resolve()), PROJECT_URLS_FLAG)
+# The labels of `Project-URL` that name a package's home, in the order they are preferred (compared in lower case).
+PROJECT_URL_LABELS = ("homepage", "source", "repository")
+# What pip-licenses prints where it has no URL to give.
+NO_URL = ("", "UNKNOWN")
+# Where the Node licenses are read: the lock installed in a throwaway folder, without scripts (no license needs
+# one). Besides the lock, pnpm reads the manifest and the settings beside it.
+PNPM_INSTALL = ("pnpm", "install", "--frozen-lockfile", "--prod", "--ignore-scripts")
+PNPM_LICENSES = ("pnpm", "licenses", "list", "--prod", "--json")
+PNPM_INPUTS = ("package.json", "pnpm-lock.yaml", ".npmrc", "pnpm-workspace.yaml")
 
 
 class CollectionError(Exception):
@@ -117,14 +146,61 @@ def run_locked(cmd: list[str], cwd: Path) -> str:
         raise CollectionError(f"{' '.join(cmd)} failed in {cwd}:\n{error.stderr}") from error
 
 
-def pip_licenses_rows(raw: str) -> list[dict[str, str]]:
-    """The rows of pip-licenses' JSON output."""
+def pnpm_licenses(folder: Path) -> str:
+    """The output of `pnpm licenses list` for the lock in a folder, read from a throwaway install of it."""
+    with tempfile.TemporaryDirectory(prefix="notices-") as throwaway:
+        for name in PNPM_INPUTS:
+            if (folder / name).is_file():
+                shutil.copy2(folder / name, throwaway)
+        run_locked(list(PNPM_INSTALL), Path(throwaway))
+        return run_locked(list(PNPM_LICENSES), Path(throwaway))
+
+
+def is_link(source: str) -> bool:
+    """Whether a source cell holds a URL that is shown as a link."""
+    return source.startswith("http")
+
+
+def pick_project_url(entries: Iterable[str]) -> str:
+    """The link among `Project-URL` entries (`<label>, <url>`): label `Homepage`, `Source`, `Repository`, else first."""
+    links = []
+    for entry in entries:
+        label, _, url = entry.partition(",")
+        if is_link(url.strip()):
+            links.append((label.strip().lower(), url.strip()))
+    for wanted in PROJECT_URL_LABELS:
+        for label, url in links:
+            if label == wanted:
+                return url
+    return links[0][1] if links else ""
+
+
+def environment_project_urls() -> dict[str, str]:
+    """The link of each package installed in this Python's environment that has one, by its normalized name."""
+    urls: dict[str, str] = {}
+    for distribution in importlib.metadata.distributions():
+        name = distribution.metadata["Name"]
+        url = pick_project_url(distribution.metadata.get_all("Project-URL") or [])
+        if name and url:
+            urls.setdefault(normalized(name), url)
+    return urls
+
+
+def parsed_project_urls(raw: str) -> dict[str, str]:
+    """The answer of `--project-urls`; no link for an empty answer, which a command that failed leaves."""
+    return json.loads(raw) if raw.strip() else {}
+
+
+def pip_licenses_rows(raw: str, project_urls: dict[str, str]) -> list[dict[str, str]]:
+    """The rows of pip-licenses' JSON output; a package it gives no URL takes the one in `project_urls`, or none."""
     return [
         {
             "package": entry.get("Name", ""),
             "version": entry.get("Version", ""),
             "license": entry.get("License", ""),
-            "source": entry.get("URL", ""),
+            "source": entry["URL"]
+            if entry.get("URL", "") not in NO_URL
+            else project_urls.get(normalized(entry.get("Name", "")), ""),
             "lang": "python",
         }
         for entry in json.loads(raw)
@@ -198,7 +274,9 @@ def uv_rows(folder: Path) -> list[dict[str, str]] | None:
     exported = exported_versions(run_locked(list(UV_EXPORT), folder))
     if not exported:
         return []
-    return only_exported(pip_licenses_rows(run_locked(list(UV_PIP_LICENSES), folder)), exported) or None
+    project_urls = parsed_project_urls(run_locked(list(UV_PROJECT_URLS), folder))
+    rows = pip_licenses_rows(run_locked(list(UV_PIP_LICENSES), folder), project_urls)
+    return only_exported(rows, exported) or None
 
 
 def python_deps() -> list[dict[str, str]] | None:
@@ -220,11 +298,12 @@ def python_deps() -> list[dict[str, str]] | None:
             )
         if not have("pip-licenses"):
             return None
-    raw = run(["pip-licenses", "--format", "json", "--with-urls"])
+    raw = run(["pip-licenses", *PIP_LICENSES_OPTIONS])
     if not raw:
         return None
     try:
-        return pip_licenses_rows(raw) or None
+        project_urls = parsed_project_urls(run([sys.executable, str(Path(__file__).resolve()), PROJECT_URLS_FLAG]))
+        return pip_licenses_rows(raw, project_urls) or None
     except json.JSONDecodeError:
         return None
 
@@ -236,8 +315,7 @@ def node_deps() -> list[dict[str, str]] | None:
     """
     pnpm_folders = locked_folders("pnpm-lock.yaml")
     if pnpm_folders:
-        command = ["pnpm", "licenses", "list", "--prod", "--json"]
-        return joined([pnpm_rows(run_locked(command, folder)) for folder in pnpm_folders])
+        return joined([pnpm_rows(pnpm_licenses(folder)) for folder in pnpm_folders])
     if not any((folder / "package.json").is_file() for folder in LOCK_FOLDERS):
         return []
     # An installed checker is used as is; otherwise npx runs it from its own cache, so
@@ -328,7 +406,7 @@ def render_table(rows: Iterable[dict[str, str]]) -> str:
     ]
     for r in rows:
         src = r["source"] or ""
-        if src and src.startswith("http"):
+        if is_link(src):
             src = f"[link]({src})"
         lines.append(
             f"| {r['lang']} | {r['package']} | {r['version']} | "
@@ -392,4 +470,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == [PROJECT_URLS_FLAG]:
+        print(json.dumps(environment_project_urls()))
+        sys.exit(0)
     sys.exit(main())

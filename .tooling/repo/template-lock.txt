@@ -1,9 +1,9 @@
-# template: 66b4621e71d866fdd05aaccdaa49f35524e3201e
+# template: 8b4b8b4709954137d45d823d3e62c6d068beaaaa
 100755 d8138126eba21cf35204698cbeb7e0737cf51d07 .githooks/pre-commit
 100644 23e74516fb29122f270e8bc40f7bf16d139e95fd .github/workflows/README.md
 100644 09cec6f70ac79b66cea90f7cca4eb5d990be11cd .github/workflows/ci.yml
 100644 3ea0cf0466a440fce2340b261ef4da977c4a9421 .tooling/Taskfile.yml
-100644 c1b69cb8ce4f0b13979aa0e2167c4b31fee1e309 .tooling/generate/gen_third_party_notices.py
+100644 1d462a3b13dcd05d1b2b82124b9122dce91cccc9 .tooling/generate/gen_third_party_notices.py
 100755 868c315d3d7a31f4e3e9b1164b794af6d135b36e .tooling/github/post-init-github-settings.sh
 100755 381b4677f475b64ad07dee5761bc5d7b1e3d010f .tooling/github/setup-branch-protection.sh
 100755 6cb9e90939f53397ba53e7d9f9ccb0a7b74b46fe .tooling/local-ci/audit.sh
