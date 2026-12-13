@@ -25,6 +25,7 @@ from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.update import lock as update_lock, log_rotation, record as update_record, service_reload
 from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, steps
+from agent_platform.update._internal.timeline import Timeline
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
 
 # A restarted service must be seen running within this time, and still running as the same process SETTLE_S
@@ -60,28 +61,47 @@ class FetchError(UpdateError):
 
 
 def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl", gh: str = "gh",
-           reload_manifest: Callable[[], Manifest] | None = None) -> tuple[list[str], int]:
+           reload_manifest: Callable[[], Manifest] | None = None,
+           seconds: list[float] | None = None) -> tuple[list[str], int]:
     """Update every repository marked `auto_update`, install the services newly declared and reload those whose plist
     changed, then cut the services' logs that grew too large; return the lines and the failures.
 
     A repository with nothing to do adds no line. Only one update runs at a time on a platform. `reload_manifest` reads
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
-    given is used.
+    given is used. A list given as `seconds` is filled with the seconds the stage of each returned line took (see
+    `with_seconds`).
     """
+    timeline = Timeline()
     try:
         with update_lock.hold(platform):
             record = update_record.load(platform)
             uv = shutil.which("uv") or "uv"
             try:
-                lines, failures = _update_repos(manifest, platform, record["repos"], launchctl=launchctl, uv=uv, gh=gh)
+                failures = _update_repos(manifest, platform, record["repos"], timeline, launchctl=launchctl, uv=uv,
+                                         gh=gh)
                 more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
                                                 launchctl=launchctl, uv=uv)
+                timeline.add(more)
             finally:
                 update_record.save(platform, record)
             rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
-            return lines + more + rotated, failures + failed + rotate_failed
+            timeline.add(rotated)
+            failures += failed + rotate_failed
     except update_lock.UpdateRunningError:
-        return ["skip    another update is running"], 0
+        timeline.add(["skip    another update is running"])
+        failures = 0
+    if seconds is not None:
+        seconds[:] = timeline.seconds
+    return timeline.lines, failures
+
+
+def with_seconds(lines: list[str], seconds: list[float], total_s: float) -> list[str]:
+    """The lines of an update for the log: each ends with ` (<seconds>s)`, its stage's time, and when there are
+    lines a last one gives the seconds of the whole run (`total_s`). A run that made no line makes none."""
+    if not lines:
+        return []
+    return [f"{line} ({took:.1f}s)" for line, took in zip(lines, seconds, strict=True)] + [
+        f"total   platform update ({total_s:.1f}s)"]
 
 
 def reload_services(labels: list[str], manifest: Manifest, platform: Platform, *,
@@ -105,10 +125,10 @@ def restartable(repo: RepoEntry, services: tuple[ServiceEntry, ...]) -> list[Ser
     return [service for service in services if service.tool == repo.name and service.keep_alive and not service.stopped]
 
 
-def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict], *, launchctl: str, uv: str,
-                  gh: str) -> tuple[list[str], int]:
-    """Update each auto-updated repository in turn; `repos` is the record's `repos` part and is updated in place."""
-    lines: list[str] = []
+def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict], timeline: Timeline, *,
+                  launchctl: str, uv: str, gh: str) -> int:
+    """Update each auto-updated repository in turn and return the failures; `repos` is the record's `repos` part and
+    is updated in place, and the lines go into `timeline`."""
     failures = 0
     for repo in manifest.repos:
         if not repo.auto_update:
@@ -117,24 +137,29 @@ def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict]
         owed = list(earlier.get("owed", []))
         entry = {"owed": owed, "error": None, "fetch_failures": 0, "applied": earlier.get("applied")}
         now = datetime.now().astimezone().isoformat(timespec="seconds")
+        # What a repository made before it failed is not kept, as the lines of a failed update never were.
+        made = Timeline()
         try:
-            lines += _update_repo(manifest, platform, repo, owed, entry, earlier.get("held_back"), now,
-                                  launchctl=launchctl, uv=uv, gh=gh)
+            _update_repo(manifest, platform, repo, owed, entry, earlier.get("held_back"), now, made,
+                         launchctl=launchctl, uv=uv, gh=gh)
+            timeline.add_all(made)
         except FetchError as error:
             _count_fetch_failure(entry, earlier, error, now)
             if entry["fetch_failures"] < FETCH_FAILURES_ALLOWED:
-                lines.append(f"skip    {repo.path}: fetch failed ({error.kind}): {error} (tried again next run)")
+                made.replace_with([f"skip    {repo.path}: fetch failed ({error.kind}): {error} (tried again next run)"])
             else:
                 failures += 1
-                lines.append(f"failed  {repo.path}: fetch failed ({error.kind}): {error} "
-                             f"({entry['fetch_failures']} runs in a row)")
+                made.replace_with([f"failed  {repo.path}: fetch failed ({error.kind}): {error} "
+                                   f"({entry['fetch_failures']} runs in a row)"])
+            timeline.add_all(made)
         except UpdateError as error:
             failures += 1
             entry["error"] = str(error)
-            lines.append(f"failed  {repo.path}: {error} (left for the next run: {', '.join(owed) or 'nothing'})")
+            made.replace_with([f"failed  {repo.path}: {error} (left for the next run: {', '.join(owed) or 'nothing'})"])
+            timeline.add_all(made)
         entry["checked_at"] = now
         repos[repo.name] = entry
-    return lines, failures
+    return failures
 
 
 def _count_fetch_failure(entry: dict, earlier: dict, error: FetchError, now: str) -> None:
@@ -160,47 +185,53 @@ def _reload_services(manifest: Manifest, platform: Platform, services: dict[str,
 
 
 def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: list[str], entry: dict,
-                 held_before: dict | None, now: str, *, launchctl: str, uv: str, gh: str) -> list[str]:
+                 held_before: dict | None, now: str, timeline: Timeline, *, launchctl: str, uv: str,
+                 gh: str) -> None:
     """Move one checkout forward and run the steps it owes; `owed` is left holding what is still to do.
 
-    `entry` is the repository's record for this run: what is held back is written into it, from `held_before`.
+    `entry` is the repository's record for this run: what is held back is written into it, from `held_before`. The
+    lines go into `timeline`, each stage (the fetch and the move, then every step) with its own seconds.
     """
     checkout = platform.repo_dir(repo)
     if not (checkout / ".git").exists():
-        return [f"skip    {repo.path}: not cloned"]
+        timeline.add([f"skip    {repo.path}: not cloned"])
+        return
     if repo.freeze:
         entry["held_back"], fresh = _held(HELD_FROZEN, None, repo.freeze, held_before, now)
-        return [f"frozen  {repo.path}: {repo.freeze}"] if fresh else []
+        timeline.add([f"frozen  {repo.path}: {repo.freeze}"] if fresh else [])
+        return
     branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != repo.branch:
-        return [f"skip    {repo.path}: on {branch}, not {repo.branch}"]
+        timeline.add([f"skip    {repo.path}: on {branch}, not {repo.branch}"])
+        return
     if _git(checkout, "status", "--porcelain", "--untracked-files=no"):
-        return [f"skip    {repo.path}: local changes"]
+        timeline.add([f"skip    {repo.path}: local changes"])
+        return
     _fetch(checkout, repo.branch)
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = restartable(repo, manifest.services)
     labels = [service.label for service in services]
-    lines = []
     applied = _applied_base(checkout, entry["applied"], head)
     if applied != head:
         # Someone moved the checkout forward outside the update (a pull by hand): owe what that move needs.
         changed = _git(checkout, "diff", "--name-only", applied, head).splitlines()
         owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
-        lines.append(f"caught  {repo.path} {applied[:7]}..{head[:7]} moved outside the update ({len(changed)} files)")
+        timeline.add([f"caught  {repo.path} {applied[:7]}..{head[:7]} moved outside the update ({len(changed)} files)"])
     entry["applied"] = head
     owed_before = list(owed)
     came_from = None
     if head != target:
         if subprocess.run(["git", "merge-base", "--is-ancestor", head, target], cwd=checkout).returncode != 0:
-            return lines + [f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"]
+            timeline.add([f"skip    {repo.path}: {repo.branch} has diverged from origin/{repo.branch}"])
+            return
         take, notes = _commit_to_take(platform, repo, checkout, head, target, entry, held_before, now, gh=gh)
-        lines += notes
+        timeline.add(notes)
         if take is not None:
             _git(checkout, "merge", "-q", "--ff-only", take)
             changed = _git(checkout, "diff", "--name-only", head, take).splitlines()
             owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
-            lines.append(f"pulled  {repo.path} {head[:7]}..{take[:7]} ({len(changed)} files)")
+            timeline.add([f"pulled  {repo.path} {head[:7]}..{take[:7]} ({len(changed)} files)"])
             entry["applied"] = take
             came_from = head
     elif held_before and held_before["why"] == HELD_ACTIVATE and held_before.get("commit") == head and repo.activate:
@@ -209,14 +240,15 @@ def _update_repo(manifest: Manifest, platform: Platform, repo: RepoEntry, owed: 
     for step in list(owed):
         hold = _holding(step, services, manifest, checkout)
         if hold:
-            lines.append(f"held    {repo.path}: restart waits while `{' '.join(hold)}` says busy")
+            timeline.add([f"held    {repo.path}: restart waits while `{' '.join(hold)}` says busy"])
             break
         if step == steps.ACTIVATE:
-            lines += _activate(platform, repo, checkout, came_from, owed, owed_before, entry, held_before, now)
+            timeline.add(_activate(platform, repo, checkout, came_from, owed, owed_before, entry, held_before, now))
         else:
-            lines += _run_step(manifest, platform, repo, step, labels, launchctl=launchctl, uv=uv)
+            # A restart takes one service at a time, so that each service's line says its own seconds.
+            for stage_labels in ([[label] for label in labels] if step == steps.RESTART else [labels]):
+                timeline.add(_run_step(manifest, platform, repo, step, stage_labels, launchctl=launchctl, uv=uv))
         owed.remove(step)
-    return lines
 
 
 def _applied_base(checkout: Path, applied: str | None, head: str) -> str:
