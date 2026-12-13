@@ -1,10 +1,22 @@
-"""The lines one `platform update` makes, in order, each with the seconds its stage took.
+"""The lines one `platform update` makes, in order, each with the seconds its stage took, and the seconds of every
+stage measured with `measure` whether it made a line or not.
 
-Called by update.py. A stage is one piece of work (the fetch and move of a checkout, one step it owed, the services'
-reload); the lines it adds take the time since the stage before it ended.
+Called by update.py and by timing_log.py. A stage is one piece of work (the fetch and move of a checkout, one step it
+owed, the services' reload); the lines it adds take the time since the stage before it ended.
 """
 import time
-from typing import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Callable, Iterator
+
+
+@dataclass(frozen=True)
+class StageTime:
+    """Seconds one named stage took: `repo` is the repository's name, or None for a stage that belongs to no repository."""
+
+    repo: str | None
+    stage: str
+    seconds: float
 
 
 class Timeline:
@@ -13,6 +25,7 @@ class Timeline:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.lines: list[str] = []
         self.seconds: list[float] = []
+        self.stage_times: list[StageTime] = []
         self._clock = clock
         self._started = clock()
         self._ended = self._started
@@ -34,10 +47,21 @@ class Timeline:
         self.add(lines)
 
     def add_all(self, other: "Timeline") -> None:
-        """Add the lines of another timeline as they are, and start the next stage from now."""
+        """Add the lines and the measured stages of another timeline as they are, and start the next stage from now."""
         self.lines += other.lines
         self.seconds += other.seconds
+        self.stage_times += other.stage_times
         self._ended = self._clock()
+
+    @contextmanager
+    def measure(self, repo: str | None, stage: str) -> Iterator[None]:
+        """Measure the body as the stage `stage` of `repo`, also when it raises. It adds no line and takes no part of
+        the time a line's stage is given, so what a stage without a line spends is still told."""
+        started = self._clock()
+        try:
+            yield
+        finally:
+            self.stage_times.append(StageTime(repo, stage, self._clock() - started))
 
     def elapsed_s(self) -> float:
         """Seconds since this timeline began."""
