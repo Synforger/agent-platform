@@ -25,11 +25,13 @@ exit 0
 
 
 # A gh that logs its calls and answers: the pull requests of a commit from `pulls.json` (none when it is not there), the
-# check-runs of a commit from `ci-<commit>.json` when there is one, else from `ci.json` (an error when it is not there).
+# check-runs of a commit from `ci-<commit>.json` when there is one, else from `ci.json` (an error when it is not there),
+# and the tree of a commit from `tree-<commit>.json` (an error when it is not there).
 GH = r"""#!/bin/sh
 echo "$@" >> "{log}"
 case "$2" in
   */pulls) cat "{answers}/pulls.json" 2>/dev/null || echo "[]" ;;
+  */git/commits/*) cat "{answers}/tree-${{2##*/}}.json" || exit 4 ;;
   *) commit=$(echo "$2" | sed 's#.*/commits/\([^/]*\)/.*#\1#')
      cat "{answers}/ci-$commit.json" 2>/dev/null || cat "{answer}" || exit 4 ;;
 esac
@@ -88,10 +90,14 @@ class Made:
         self.ci_answer.write_text(json.dumps({"check_runs": [
             {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
 
-    def ci_of_pull(self, number: int, merged_as: str, head: str, *runs: tuple[str, str, str | None]) -> None:
-        """Make GitHub say the commit `merged_as` has no run of its own and was made by pull request `number`, whose
-        head `head` has these check runs."""
-        self.ci_answer.write_text(json.dumps({"check_runs": []}))
+    def ci_of_pull(self, number: int, merged_as: str, head: str, *runs: tuple[str, str, str | None],
+                   same_tree: bool = True, own: tuple[tuple[str, str, str | None], ...] = ()) -> None:
+        """Make GitHub say the commit `merged_as` was made by pull request `number`, whose head `head` has these check
+        runs and the same tree as the commit unless `same_tree` is False. The commit has no run of its own, or the runs
+        `own`."""
+        self.ci(*own)
+        for commit, tree in ((merged_as, "tree-a"), (head, "tree-a" if same_tree else "tree-b")):
+            (self.ci_answer.parent / f"tree-{commit}.json").write_text(json.dumps({"tree": {"sha": tree}}))
         (self.ci_answer.parent / "pulls.json").write_text(json.dumps(
             [{"number": number, "merge_commit_sha": merged_as, "head": {"sha": head}}]))
         (self.ci_answer.parent / f"ci-{head}.json").write_text(json.dumps({"check_runs": [
