@@ -1,4 +1,5 @@
-"""What `platform update` keeps in state/platform/update.json: per repository what it still owes, per service what happened to its plist.
+"""What `platform update` keeps in state/platform/update.json: per repository what it still owes, per service what happened to its plist,
+and per link or command in the home why update left it as it is.
 
 Written by update.py and by `platform rollback`, which takes services out, and read by `platform check`, so all see
 one shape. An older file that holds only the repositories is read as the `repos` part.
@@ -16,14 +17,16 @@ INSTALLED = "installed"
 
 
 def load(platform: Platform) -> dict:
-    """The record of earlier runs: `{"repos": {name: ...}, "services": {label: ...}}` (both empty when there is none)."""
+    """The record of earlier runs: `{"repos": {name: ...}, "services": {label: ...}, "entry_points": {path: reason}}`
+    (each empty when there is none)."""
     path = platform.root / RECORD_FILE
     if not path.is_file():
-        return {"repos": {}, "services": {}}
+        return {"repos": {}, "services": {}, "entry_points": {}}
     data = json.loads(path.read_text(encoding="utf-8"))
     if "repos" not in data and "services" not in data:
-        return {"repos": data, "services": {}}
-    return {"repos": data.get("repos", {}), "services": data.get("services", {})}
+        return {"repos": data, "services": {}, "entry_points": {}}
+    return {"repos": data.get("repos", {}), "services": data.get("services", {}),
+            "entry_points": data.get("entry_points", {})}
 
 
 def save(platform: Platform, record: dict) -> None:

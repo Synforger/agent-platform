@@ -100,7 +100,7 @@ bin/platform records share      # make two accounts' conversation records one fo
 
 ## Switching a machine over
 
-A machine that already runs the tools and agents from their old places switches over with `platform cutover`. What to move, copy and rewrite on that machine is listed in `config/platform/cutover.toml`; `platform cutover --plan` prints every step. Every step records how to undo it, so a switch-over that stops resumes where it stopped, and `platform rollback` puts the home back. The services that `update` or `reload` installed are not steps of the switch-over: once every step is undone, `rollback` takes each declared or recorded service whose plist in `~/Library/LaunchAgents/` is still one of this platform (its `AGENT_PLATFORM_ROOT` names this root) out of launchd and removes the plist, with a line `undone  install:<label>`; a service recorded as installed whose plist is already gone is taken out of launchd as well. A plist from before the platform stays. While `update` or `reload` is running none of these is taken out: `rollback` says so and exits 1, and running it again takes them out.
+A machine that already runs the tools and agents from their old places switches over with `platform cutover`. What to move, copy and rewrite on that machine is listed in `config/platform/cutover.toml`; `platform cutover --plan` prints every step. Every step records how to undo it, so a switch-over that stops resumes where it stopped, and `platform rollback` puts the home back. The services that `update` or `reload` installed are not steps of the switch-over: once every step is undone, `rollback` takes each declared or recorded service whose plist in `~/Library/LaunchAgents/` is still one of this platform (its `AGENT_PLATFORM_ROOT` names this root) out of launchd and removes the plist, with a line `undone  install:<label>`; a service recorded as installed whose plist is already gone is taken out of launchd as well. A link or command that `update` put in after the switch-over ([below](#links-and-commands-in-the-home)) is recorded as the step the switch-over would have recorded, so `rollback` takes it out with the rest (line `undone  link:<path>` or `undone  command:<name>`). A plist from before the platform stays. While `update` or `reload` is running none of these is taken out: `rollback` says so and exits 1, and running it again takes them out.
 
 When a checkout that Claude Code runs in moves (a `[[move]]`), the switch-over also brings Claude Code's view of it along, for every config folder named in `claude_config_dirs`:
 
@@ -235,6 +235,18 @@ bin/platform reload com.example.tool   # reload or install now, whatever update 
 
 `reload` of a service that has no installed plist installs it and starts it. If launchd holds the label although no plist is installed, `reload` takes it out first; `update` records a failure instead.
 
+### Links and commands in the home
+
+`layout.toml` declares links (`[[link]]`) and commands (`[[command]]`) in the home. The switch-over puts in the ones declared then; one declared later has no step to put it in, and the switch-over cannot run while a session does. So on a machine that has switched over (it has started a service), every run of `update` writes the staged `links.json` and the command scripts (`bin/<name>` under `state/platform/staged`) again from the declaration as it is then, with the functions `build` uses, and looks at the place of each declared link and command:
+
+| What is at the place | What `update` does |
+|---|---|
+| nothing | puts in the link, or a copy of the staged script (line `place   link <path> -> <target>` or `place   command <path>`), and records the step in `state/platform/cutover.json` |
+| the same link (same target), or a script with the same bytes | nothing |
+| anything else: a link to another place, a file written by hand or by an older declaration, a folder | leaves it as it is, says so once (line `skip    <path>: <why> (left as it is)`), and says it again only when the reason changes |
+
+`platform check` names every place that does not hold what is staged (`entry point not installed`), so a place `update` left stays a problem until it is cleared: remove it, and the next run puts the declared one in. What `update` left is kept in `update.json` under `entry_points`. A failure to put one in (`failed  link <path>: ...`) counts as a failure of the run and is tried again on the next. A link or command taken out of the declaration is not taken out of the home. A machine that has not switched over is left as it is, and so are its staged files: `build` writes them there.
+
 ### Logs
 
 Each run of `update` ends by cutting the services' logs: every `StandardOutPath` and `StandardErrorPath` of an installed plist of a declared service that has reached 5 MB is copied to `<log>.1` (with the log's permissions) and emptied in place, and the earlier pieces move up to `<log>.3`; the one past it is dropped. launchd opens these files for appending, so the service goes on writing from the start of the same file and nothing restarts; lines written between the copy and the emptying are lost. A line `rotate  <log>` says which were cut.
@@ -279,7 +291,7 @@ process_type = "Interactive"
 
 `com.synforger.memguard` (`bin/platform memguard`) keeps a machine from running out of memory under heavy runs. Every 3 seconds it reads the memory pressure level (`kern.memorystatus_vm_pressure_level`) and the memory the system can hand out (free, speculative, purgeable and file-backed pages) from the kernel, without starting a process. At level 4, or under 1 GB available, it stops (`SIGSTOP`) the newest heavy bundle, one bundle at a time with 15 seconds between two; at level 1 with 2 GB or more available, and 30 seconds after the last stop, it lets the oldest stopped bundle go on (`SIGCONT`). Nothing is killed, and a guard that ends lets every bundle go on.
 
-`heavy-run --label <name> [--where auto|local|<machine>] -- <command...>` is the command that lets a heavy run (a test run, a build, a browser run) in when the machine has the room, and waits when not. `layout.toml` links it into `~/.local/bin/` from the `personal-template` runner, so it can be typed from any folder; the claim it takes is the one described next.
+`heavy-run --label <name> [--where auto|local|<machine>] -- <command...>` is the command that lets a heavy run (a test run, a build, a browser run) in when the machine has the room, and waits when not. `layout.toml` links it into `~/.local/bin/` from the `personal-template` runner, so it can be typed from any folder (a machine that has switched over gets the link from `update`, [as any entry point declared later](#links-and-commands-in-the-home)); the claim it takes is the one described next.
 
 A heavy bundle is the command of a claim in `state/platform/heavy-claims/<pid>.json` (`pid`, `label`, `sid` or `pwa_sid` for the tab, `started`) and the processes under it, found by parentage, since a browser a test starts is outside the runner's process group. Never stopped, with everything under them: `claude`, `tmux`, `caffeinate`, `pnpm`, and the process that holds the update's lock (`state/platform/update.lock`).
 

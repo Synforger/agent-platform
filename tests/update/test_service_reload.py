@@ -398,7 +398,7 @@ def test_a_record_of_the_older_shape_is_read_as_the_repositories(tmp_path: Path)
     platform = Platform(root=tmp_path, home=tmp_path)
     (tmp_path / "state/platform").mkdir(parents=True)
     (tmp_path / record.RECORD_FILE).write_text('{"tool": {"owed": ["restart"]}}')
-    assert record.load(platform) == {"repos": {"tool": {"owed": ["restart"]}}, "services": {}}
+    assert record.load(platform) == {"repos": {"tool": {"owed": ["restart"]}}, "services": {}, "entry_points": {}}
 
 
 def test_the_days_a_service_has_waited_come_from_the_first_run_that_saw_it(machine: Machine) -> None:
