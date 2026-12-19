@@ -8,8 +8,9 @@ and done on the next run, even when no new commit has arrived. The record also k
 last owed for (`applied`), so a checkout someone pulled by hand still gets the sync, prepare and restart its move
 needs on the next run. At the end of each run the plists of the resident
 services are made again from the declaration, the services that have none installed yet are installed and started, and
-those whose installed plist differs are reloaded (service_reload.py). A repository can also ask for more before a new
-head is taken: GitHub's Actions green on it (`require_ci`), commands that pass in a fresh checkout of it (`verify`),
+those whose installed plist differs are reloaded (service_reload.py). Then each agent's machine-state checks run, when
+a repository took a new commit this run or the agent's output is an hour old (resident_checks.py). A repository can
+also ask for more before a new head is taken: GitHub's Actions green on it (`require_ci`), commands that pass in a fresh checkout of it (`verify`),
 and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
 still with `freeze`. What was held back, and why, is in the record.
 """
@@ -29,8 +30,8 @@ from agent_platform._common import launchd
 from agent_platform.build.build import BuildError, prepare_repo, sync_env
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
-from agent_platform.update import (lock as update_lock, log_rotation, record as update_record, service_reload,
-                                   timing_log)
+from agent_platform.update import (lock as update_lock, log_rotation, record as update_record, resident_checks,
+                                   service_reload, timing_log)
 from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, order, steps
 from agent_platform.update._internal.timeline import Timeline
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
@@ -103,6 +104,7 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
                 held.enter_context(update_lock.hold(platform))
             record = update_record.load(platform)
             uv = shutil.which("uv") or "uv"
+            applied_before = _applied_heads(record["repos"])
             try:
                 failures = _update_repos(manifest, platform, record["repos"], timeline, launchctl=launchctl, uv=uv,
                                          gh=gh)
@@ -112,6 +114,8 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
                 timeline.add(more)
             finally:
                 update_record.save(platform, record)
+            failures += resident_checks.run_due(platform, timeline,
+                                                pulled=_has_moved(applied_before, record["repos"]))
             with timeline.measure(None, STAGE_ROTATE):
                 rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
             timeline.add(rotated)
@@ -122,6 +126,17 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
     if seconds is not None:
         seconds[:] = timeline.seconds
     return timeline.lines, failures
+
+
+def _applied_heads(repos: dict[str, dict]) -> dict[str, str]:
+    """The commit each repository's steps were last owed for, of those the record has one for."""
+    return {name: entry["applied"] for name, entry in repos.items() if entry.get("applied")}
+
+
+def _has_moved(before: dict[str, str], repos: dict[str, dict]) -> bool:
+    """Whether a repository the record knew a commit of is at another one now: it took a new commit, by the update's
+    pull or by hand. A repository first seen in this run has nothing to move from."""
+    return any(repos.get(name, {}).get("applied") != commit for name, commit in before.items())
 
 
 def _write_timing(platform: Platform, timeline: Timeline) -> int:

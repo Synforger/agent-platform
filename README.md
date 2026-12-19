@@ -83,7 +83,7 @@ bin/platform check              # what is missing or wrong in a built platform
 bin/platform build --no-envs    # the same without building environments
 bin/platform cutover            # switch this machine over to the built platform (run it again to resume)
 bin/platform rollback           # undo every switch-over step done so far, and take out the services installed since
-bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, install and reload the services as declared, and cut logs past 5 MB
+bin/platform update             # bring each auto-updated checkout to its branch's head, with what the change needs, install and reload the services as declared, run the agents' machine-state checks when due, and cut logs past 5 MB
 bin/platform reload <label>...  # reload or install services now, such as one whose program name changed
 bin/platform records share      # make two accounts' conversation records one folder (unshare takes it back, --plan only prints)
 ```
@@ -237,7 +237,13 @@ bin/platform reload com.example.tool   # reload or install now, whatever update 
 
 Each run of `update` ends by cutting the services' logs: every `StandardOutPath` and `StandardErrorPath` of an installed plist of a declared service that has reached 5 MB is copied to `<log>.1` (with the log's permissions) and emptied in place, and the earlier pieces move up to `<log>.3`; the one past it is dropped. launchd opens these files for appending, so the service goes on writing from the start of the same file and nothing restarts; lines written between the copy and the emptying are lost. A line `rotate  <log>` says which were cut.
 
-Every run that took the lock also adds one line to `state/platform/logs/update-timing.jsonl`, `{"at": ..., "total_s": ..., "stages": [{"repo": ..., "stage": ..., "s": ...}, ...]}`, with the seconds of each stage of each repository (`inspect`, `fetch`, `gate`, `verify`, `move`, each step, `hold`, `restart`) and of the run itself (`lock`, `reload`, `rotate`; `repo` is null), also for a run that did nothing and so left no line in `update.out`. The file is cut like the services' logs, at 1 MB with three earlier pieces beside it. A repository that was skipped (not cloned, frozen, on another branch) has no `fetch`, and one whose head did not move has no `gate`.
+Every run that took the lock also adds one line to `state/platform/logs/update-timing.jsonl`, `{"at": ..., "total_s": ..., "stages": [{"repo": ..., "stage": ..., "s": ...}, ...]}`, with the seconds of each stage of each repository (`inspect`, `fetch`, `gate`, `verify`, `move`, each step, `hold`, `restart`) and of the run itself (`lock`, `reload`, `resident-checks:<agent>` when an agent's checks ran, `rotate`; `repo` is null), also for a run that did nothing and so left no line in `update.out`. The file is cut like the services' logs, at 1 MB with three earlier pieces beside it. A repository that was skipped (not cloned, frozen, on another branch) has no `fetch`, and one whose head did not move has no `gate`.
+
+### Machine-state checks of the agents
+
+An agent that ships an executable `agents/<name>/.tooling/startup/resident-checks.sh` has it run by `update`, after the repositories and the services, inside the update's lock so that one run measures the machine at a time. The script runs with the agent's folder as its working directory and at most 300 seconds, and what it prints on stdout is put in `state/startup/<name>/resident.txt` through a temporary file and a rename, so the agent's startup reads the machine's state from one file instead of measuring it itself.
+
+The checks are due when this run took a new commit into a repository, or when the agent's `resident.txt` is missing or older than 60 minutes; any other run does not call them, since measuring every 10 minutes would be 144 times a day. A script that exits non-zero, cannot be started or is still running after 300 seconds leaves a `resident.txt` whose first line is `resident_checks: failed (<reason>)` and nothing of what the file held before, and adds one `skip` line to `update.out`. Agents without the script are left alone.
 
 ## Permissions
 
