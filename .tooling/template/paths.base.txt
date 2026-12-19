@@ -19,6 +19,7 @@
 .tooling/local-ci/audit_targets.py
 .tooling/local-ci/check_test_contracts.py
 .tooling/local-ci/clean.sh
+.tooling/local-ci/commit_gate_checks.py
 .tooling/local-ci/docs-check-ignore.base.txt
 .tooling/local-ci/docs-check.sh
 .tooling/local-ci/doctor.sh

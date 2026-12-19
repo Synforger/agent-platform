@@ -1,5 +1,5 @@
-# template: 5a8ee704a95b4eb792d81efbbdfd6d0df5457925
-100755 d8138126eba21cf35204698cbeb7e0737cf51d07 .githooks/pre-commit
+# template: e7f077b58b2a6be1626d1f13f51961133a4ccfdd
+100755 81d32c48701eb982a36a3a1971455454ef4fca49 .githooks/pre-commit
 100644 bc149dadeaa600cf463079fd2a4b882fa7c92f76 .github/workflows/README.md
 100644 66970f76ad81bdb1aeb1d90d3eca6ebb3af14911 .github/workflows/ci.yml
 100644 3ea0cf0466a440fce2340b261ef4da977c4a9421 .tooling/Taskfile.yml
@@ -10,6 +10,7 @@
 100644 156e8e79a6b56cbe1664accc639deec8c9bebac0 .tooling/local-ci/audit_targets.py
 100644 86661aed9b098da489b08b739e7ee0ecf66865e3 .tooling/local-ci/check_test_contracts.py
 100755 25868c96e4b03e80cc1e9b382ffaf1721a7e4faa .tooling/local-ci/clean.sh
+100644 fca5a65922782a45a836d249662610631167a1cd .tooling/local-ci/commit_gate_checks.py
 100644 23834ab2459ff28d425f4bc1422e46a4c62188f5 .tooling/local-ci/docs-check-ignore.base.txt
 100755 3ad0d5f510f3928056cdfc896126e8c063591fcc .tooling/local-ci/docs-check.sh
 100755 bb09cc113e3603c97a16e7d96228849d19122a40 .tooling/local-ci/doctor.sh
@@ -35,5 +36,5 @@
 100644 9f0ace301c12e3f4367c0b84b5ff5adb5cfea67d .tooling/runners/split_rules.py
 100644 90d9a7eb243dbcacede97f47ab3ea58d191db998 .tooling/template/check_drift.py
 100644 da38b6c865a8d7a4931426136e2210b826fdde02 .tooling/template/manifest.py
-100644 d8785c0e60c3f8654f4433297e9c0f3026060d0f .tooling/template/paths.base.txt
+100644 b182abd43ee4d6c339e91202b48a8de02f9012ef .tooling/template/paths.base.txt
 100644 33d34264eb399de0c685b0dd125a11415aaa0d88 .tooling/template/sync.py
