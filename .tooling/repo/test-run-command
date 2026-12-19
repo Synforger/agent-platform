@@ -1,0 +1,1 @@
+sh -c 'grep -E "^tests/[^ ]+[.]py$" | xargs uv run -q pytest -q'

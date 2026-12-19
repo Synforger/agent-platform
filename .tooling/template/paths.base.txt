@@ -31,13 +31,18 @@
 .tooling/runners/bats_file.py
 .tooling/runners/change_source.py
 .tooling/runners/ci_seconds.py
+.tooling/runners/heavy_admission.py
 .tooling/runners/heavy_claim.py
+.tooling/runners/heavy_run.py
 .tooling/runners/held_parallel.py
 .tooling/runners/load_line.py
+.tooling/runners/memory_reading.py
 .tooling/runners/parallel_rules.py
+.tooling/runners/remote_run.py
 .tooling/runners/repo_inputs.py
 .tooling/runners/run_bats.py
 .tooling/runners/run_scripts.py
+.tooling/runners/run_selected.py
 .tooling/runners/running_scripts.py
 .tooling/runners/select_rules.py
 .tooling/runners/select_tests.py
@@ -50,6 +55,7 @@
 CONTRIBUTING.md
 
 ?.github/actions/setup/action.yml  # the repository's tools and dependencies; the shipped ci.yml calls it
+?.tooling/repo/test-run-command  # the one command that runs the selected tests, with the selection on its standard input, for run_selected.py; the repository's own after that
 ?.tooling/repo/test-select-command  # the one command that prints the selection's line without running a test, for the time guard; the repository's own after that
 ?.tooling/repo/test-select.txt  # the template's lines of what decides which tests a change runs; the repository's own after that
 ?docs/internals/verification.md  # the repository's own ways of checking; the shipped CONTRIBUTING.md points to it
