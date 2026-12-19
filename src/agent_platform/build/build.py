@@ -130,21 +130,33 @@ def build_launcher(platform: Platform) -> list[str]:
 
 def stage(manifest: Manifest, platform: Platform, uv: str) -> list[str]:
     """Write the plists, command scripts and the link list that cutover installs."""
-    staged = platform.staged_dir()
-    (staged / "launchd").mkdir(parents=True, exist_ok=True)
-    (staged / "bin").mkdir(parents=True, exist_ok=True)
+    (platform.staged_dir() / "launchd").mkdir(parents=True, exist_ok=True)
     lines = []
     for service in manifest.services:
         lines.append(f"staged  launchd/{stage_service(service, manifest, platform, uv).name}")
+    return lines + stage_commands(manifest, platform) + stage_links(manifest, platform)
+
+
+def stage_commands(manifest: Manifest, platform: Platform) -> list[str]:
+    """Write each declared command's script under staged/bin/, which cutover and `platform update` put into the home."""
+    folder = platform.staged_dir() / "bin"
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = []
     for command in manifest.commands:
-        path = staged / "bin" / command.name
+        path = folder / command.name
         path.write_text(render.command_script(command, manifest, platform), encoding="utf-8")
         path.chmod(0o755)
         lines.append(f"staged  bin/{command.name}")
+    return lines
+
+
+def stage_links(manifest: Manifest, platform: Platform) -> list[str]:
+    """Write the list of declared links (where in the home, where into the platform) to staged/links.json."""
+    staged = platform.staged_dir()
+    staged.mkdir(parents=True, exist_ok=True)
     links = [{"at": str(platform.in_home(link.at)), "to": str(platform.root / link.to)} for link in manifest.links]
     (staged / "links.json").write_text(json.dumps(links, indent=2) + "\n", encoding="utf-8")
-    lines.append(f"staged  links.json ({len(links)} links)")
-    return lines
+    return [f"staged  links.json ({len(links)} links)"]
 
 
 def stage_service(service: ServiceEntry, manifest: Manifest, platform: Platform, uv: str) -> Path:

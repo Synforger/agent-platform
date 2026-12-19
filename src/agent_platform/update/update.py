@@ -8,9 +8,10 @@ and done on the next run, even when no new commit has arrived. The record also k
 last owed for (`applied`), so a checkout someone pulled by hand still gets the sync, prepare and restart its move
 needs on the next run. At the end of each run the plists of the resident
 services are made again from the declaration, the services that have none installed yet are installed and started, and
-those whose installed plist differs are reloaded (service_reload.py). Then each agent's machine-state checks are started
-in a process of their own, which the run does not wait for, when a repository took a new commit this run or the agent's
-output is an hour old (resident_checks.py). A repository can
+those whose installed plist differs are reloaded (service_reload.py); on a switched-over machine the links and
+commands the declaration holds that have nothing at their place in the home are put in (entry_points.py). Then each
+agent's machine-state checks are started in a process of their own, which the run does not wait for, when a repository
+took a new commit this run or the agent's output is an hour old (resident_checks.py). A repository can
 also ask for more before a new head is taken: GitHub's Actions green on it (`require_ci`), commands that pass in a fresh checkout of it (`verify`),
 and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
 still with `freeze`. What was held back, and why, is in the record.
@@ -31,8 +32,8 @@ from agent_platform._common import launchd
 from agent_platform.build.build import BuildError, prepare_repo, sync_env
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
-from agent_platform.update import (lock as update_lock, log_rotation, record as update_record, resident_checks,
-                                   service_reload, timing_log)
+from agent_platform.update import (entry_points, lock as update_lock, log_rotation, record as update_record,
+                                   resident_checks, service_reload, timing_log)
 from agent_platform.update._internal import busy, ci_state, command_cost, fetch_errors, gate, order, steps
 from agent_platform.update._internal.command_cost import CommandCost
 from agent_platform.update._internal.timeline import Timeline
@@ -114,8 +115,8 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
                 failures = _update_repos(manifest, platform, record["repos"], timeline, launchctl=launchctl, uv=uv,
                                          gh=gh)
                 with timeline.measure(None, STAGE_RELOAD):
-                    more, failed = _reload_services(manifest, platform, record["services"], reload_manifest,
-                                                    launchctl=launchctl, uv=uv)
+                    more, failed = _apply_declarations(manifest, platform, record, reload_manifest,
+                                                       launchctl=launchctl, uv=uv)
                 timeline.add(more)
             finally:
                 update_record.save(platform, record)
@@ -319,15 +320,18 @@ def _count_fetch_failure(entry: dict, earlier: dict, error: FetchError, now: str
     entry["error"] = str(error)
 
 
-def _reload_services(manifest: Manifest, platform: Platform, services: dict[str, dict],
-                     reload_manifest: Callable[[], Manifest] | None, *, launchctl: str,
-                     uv: str) -> tuple[list[str], int]:
-    """Install and reload the services as the manifest files declare them now."""
+def _apply_declarations(manifest: Manifest, platform: Platform, record: dict,
+                        reload_manifest: Callable[[], Manifest] | None, *, launchctl: str,
+                        uv: str) -> tuple[list[str], int]:
+    """Install and reload the services, and put in the links and commands, as the manifest files declare them now."""
     try:
         current = reload_manifest() if reload_manifest else manifest
     except (OSError, ValueError, KeyError, TypeError) as error:
         return [f"failed  services: the manifest files cannot be read: {error}"], 1
-    return service_reload.reload_services(current, platform, services, launchctl=launchctl, uv=uv, waits=_waits())
+    lines, failures = service_reload.reload_services(current, platform, record["services"], launchctl=launchctl,
+                                                     uv=uv, waits=_waits())
+    placed, failed = entry_points.place_entry_points(current, platform, record["entry_points"])
+    return lines + placed, failures + failed
 
 
 def _look_at(platform: Platform, run: _RepoRun) -> None:
