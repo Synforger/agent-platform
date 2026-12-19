@@ -41,6 +41,11 @@ tasks:
     cmds:
       - python3 .tooling/runners/select_tests.py
 
+  test:changed:
+    desc: Run the tests this change needs behind the heavy-run gate, saying for each changed path which tests it hit (--dry-run only says; every test is not run here)
+    cmds:
+      - python3 .tooling/runners/run_selected.py {{.CLI_ARGS}}
+
   lint:test-contracts:
     desc: Every test file is tied to a promise in a contract table (areas in .tooling/repo/test-areas.txt)
     cmds:
