@@ -1,14 +1,14 @@
 """Start each agent's machine-state checks after an update, without waiting for them.
 
 Called by update.py while it holds the update's lock. An agent that ships
-`.tooling/startup/resident-checks.sh` gets it run with bash with its own folder as the working directory, in a process of its own
+`.tooling/startup/resident-checks.sh` gets it run with the interpreter its `#!` line names with its own folder as the working directory, in a process of its own
 (resident_run.py) that the update starts and does not wait for: the script can take minutes, and the update's lock and
 the repositories behind it must not wait on that. The process puts the script's stdout in
 `state/startup/<agent>/resident.txt`. The checks are started only when due.py says so: when the update took a new commit
 into a repository, or the agent's output is missing or an hour old. While a process of an agent is still running, which
 its pid file in the same folder says (the process writes it as it starts), no second one is started. A script that
 exits non-zero, cannot be started or runs past TIMEOUT_S leaves a file whose first line says so and nothing of what the
-file held before. The script's execute permission does not matter: it is run with bash.
+file held before. The script's execute permission does not matter: it is run with the interpreter its `#!` line names.
 """
 import os
 import subprocess

@@ -5,11 +5,12 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 from typing import Callable
 
 import pytest
 
-from agent_platform.update import resident_checks, timing_log
+from agent_platform.update import resident_checks, resident_run, timing_log
 from agent_platform.update._internal import due
 from tool_checkout import Made, made  # noqa: F401  (the fixture)
 
@@ -159,12 +160,26 @@ def test_an_agent_without_the_script_is_left_alone(made: Made) -> None:
     assert made.run() == ([], 0)
 
 
-def test_a_script_without_execute_permission_is_still_run_with_bash(made: Made) -> None:
+def test_a_script_without_execute_permission_is_still_run_with_its_interpreter(made: Made) -> None:
     agent = Agent(made, executable=False)
     lines, failures = made.run()
     assert failures == 0 and lines == ["started agents/body: resident checks"]
     agent.wait_for_run(1)
     assert agent.output.read_text() == "disk ok run 1\n"
+
+
+def test_the_script_runs_with_the_interpreter_its_first_line_names(made: Made) -> None:
+    agent = Agent(made, "#!/bin/echo marker\n", executable=False)
+    made.run()
+    script = agent.folder / resident_checks.SCRIPT
+    wait_until(lambda: agent.output.exists() and not agent.pid_file.exists(), "the output of the echo interpreter")
+    assert agent.output.read_text() == f"marker {script}\n"
+
+
+def test_a_script_with_no_first_line_mark_runs_with_the_shell(tmp_path: Path) -> None:
+    script = tmp_path / "check.sh"
+    script.write_text("echo plain\n")
+    assert resident_run.interpreter(script) == resident_run.DEFAULT_INTERPRETER
 
 
 def test_a_script_that_exits_non_zero_leaves_a_file_that_says_so_and_nothing_of_the_one_before(made: Made) -> None:
