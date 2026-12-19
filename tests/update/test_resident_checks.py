@@ -159,19 +159,12 @@ def test_an_agent_without_the_script_is_left_alone(made: Made) -> None:
     assert made.run() == ([], 0)
 
 
-def test_a_script_without_execute_permission_is_not_run_and_the_output_file_says_so(made: Made) -> None:
+def test_a_script_without_execute_permission_is_still_run_with_bash(made: Made) -> None:
     agent = Agent(made, executable=False)
     lines, failures = made.run()
-    script = agent.folder / resident_checks.SCRIPT
-    assert agent.runs() == 0 and not agent.pid_file.exists() and failures == 0
-    assert agent.output.read_text().splitlines()[0] == f"resident_checks: failed (not executable: {script})"
-    assert len(lines) == 1 and lines[0].startswith("failed  agents/body: resident checks not run")
-    assert made.run() == ([], 0)
-    script.chmod(0o755)
-    agent.age(OVER_AN_HOUR_S)
-    made.run()
+    assert failures == 0 and lines == ["started agents/body: resident checks"]
     agent.wait_for_run(1)
-    wait_until(lambda: "disk ok" in agent.output.read_text(), "the output of the script that now can run")
+    assert agent.output.read_text() == "disk ok run 1\n"
 
 
 def test_a_script_that_exits_non_zero_leaves_a_file_that_says_so_and_nothing_of_the_one_before(made: Made) -> None:

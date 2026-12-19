@@ -1,15 +1,14 @@
 """Start each agent's machine-state checks after an update, without waiting for them.
 
-Called by update.py while it holds the update's lock. An agent that ships an executable
-`.tooling/startup/resident-checks.sh` gets it run with its own folder as the working directory, in a process of its own
+Called by update.py while it holds the update's lock. An agent that ships
+`.tooling/startup/resident-checks.sh` gets it run with bash with its own folder as the working directory, in a process of its own
 (resident_run.py) that the update starts and does not wait for: the script can take minutes, and the update's lock and
 the repositories behind it must not wait on that. The process puts the script's stdout in
 `state/startup/<agent>/resident.txt`. The checks are started only when due.py says so: when the update took a new commit
 into a repository, or the agent's output is missing or an hour old. While a process of an agent is still running, which
 its pid file in the same folder says (the process writes it as it starts), no second one is started. A script that
 exits non-zero, cannot be started or runs past TIMEOUT_S leaves a file whose first line says so and nothing of what the
-file held before. A script that is there but has no execute permission is not run, and the file's first line says that
-(`resident_checks: failed (not executable: <path>)`), so that the agent's startup shows it in red instead of nothing.
+file held before. The script's execute permission does not matter: it is run with bash.
 """
 import os
 import subprocess
@@ -43,9 +42,6 @@ def run_due(platform: Platform, timeline: Timeline, *, pulled: bool) -> int:
     for agent in _agents_with_script(platform):
         folder = platform.root / OUTPUT_DIR / agent.name
         output = folder / OUTPUT_FILE
-        if not os.access(agent / SCRIPT, os.X_OK):
-            _say_not_executable(agent, output, timeline)
-            continue
         if not due.is_due(pulled=pulled, output_age_s=_age_s(output)):
             continue
         if running_pid.is_alive(folder / PID_FILE):
@@ -61,25 +57,11 @@ def run_due(platform: Platform, timeline: Timeline, *, pulled: bool) -> int:
 
 
 def _agents_with_script(platform: Platform) -> list[Path]:
-    """The folders under `agents/` that hold the script, executable or not, in name order."""
+    """The folders under `agents/` that hold the script, in name order."""
     root = platform.root / AGENTS_DIR
     if not root.is_dir():
         return []
     return [folder for folder in sorted(root.iterdir()) if (folder / SCRIPT).is_file()]
-
-
-def _say_not_executable(agent: Path, output: Path, timeline: Timeline) -> None:
-    """Make the agent's output file say its script cannot be run, and add a line the first time it does (not at every run)."""
-    text = resident_run.failed_text(f"not executable: {agent / SCRIPT}", "")
-    try:
-        already = output.read_text(encoding="utf-8") == text
-    except OSError:
-        already = False
-    if already:
-        return
-    written = resident_run.write_output(output, text)
-    detail = f"; {output} could not be written: {written}" if written else ""
-    timeline.add([f"failed  {AGENTS_DIR}/{agent.name}: resident checks not run: {agent / SCRIPT} is not executable{detail}"])
 
 
 def _age_s(path: Path) -> float | None:
