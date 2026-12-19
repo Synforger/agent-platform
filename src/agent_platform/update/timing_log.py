@@ -5,7 +5,8 @@ Called by update.py at the end of a run, while it holds the update's lock, so no
 run that did nothing (the fetch and the check of every repository), so it gets a line every run.
 
 A line is `{"at": <time the run ended>, "total_s": <whole run>, "stages": [{"repo": <name or null>, "stage": <name>,
-"s": <seconds>}, ...]}`. A stage that belongs to no repository (`lock`, `reload`, `rotate`) has `repo` null. The file is
+"s": <seconds>}, ...]}`; a stage that ran commands under `time -l` (verify) also has `max_rss_mb` (the largest memory
+any command held), `user_s` and `sys_s` (CPU seconds). A stage that belongs to no repository (`lock`, `reload`, `rotate`) has `repo` null. The file is
 cut by the same rule as the services' logs (log_rotation.py).
 """
 import json
@@ -28,7 +29,15 @@ def append(platform: Platform, *, at: str, total_s: float, stage_times: list[Sta
     path = platform.root / TIMING_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     log_rotation.rotate(path, max_bytes=MAX_TIMING_BYTES, kept_pieces=KEPT_PIECES)
-    stages = [{"repo": each.repo, "stage": each.stage, "s": round(each.seconds, SECONDS_DIGITS)} for each in stage_times]
+    stages = [_stage_entry(each) for each in stage_times]
     line = {"at": at, "total_s": round(total_s, SECONDS_DIGITS), "stages": stages}
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+def _stage_entry(each: StageTime) -> dict:
+    """The log entry of one stage, with the cost of its commands when it has one."""
+    entry = {"repo": each.repo, "stage": each.stage, "s": round(each.seconds, SECONDS_DIGITS)}
+    if each.cost is not None:
+        entry |= {"max_rss_mb": each.cost.max_rss_mb, "user_s": each.cost.user_s, "sys_s": each.cost.sys_s}
+    return entry

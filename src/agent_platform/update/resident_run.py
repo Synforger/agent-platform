@@ -31,8 +31,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             text = _run_script(arguments.script, arguments.agent, arguments.root, arguments.timeout)
         except Exception as error:  # noqa: BLE001  (a file that says why is better than none, whatever it was)
-            text = _failed(f"cannot run: {error}", "")
-        written = _write_output(arguments.output, text)
+            text = failed_text(f"cannot run: {error}", "")
+        written = write_output(arguments.output, text)
     finally:
         running_pid.remove(arguments.pid_file, os.getpid())
     if written:
@@ -63,25 +63,25 @@ def _run_script(script: Path, agent: Path, root: Path, timeout_s: float) -> str:
                                    stderr=subprocess.PIPE, text=True, start_new_session=True,
                                    env={**os.environ, "AGENT_PLATFORM_ROOT": str(root)})
     except OSError as error:
-        return _failed(f"cannot start: {error}", "")
+        return failed_text(f"cannot start: {error}", "")
     try:
         stdout, stderr = process.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
-        return _failed(f"still running after {timeout_s:g} s, stopped", "")
+        return failed_text(f"still running after {timeout_s:g} s, stopped", "")
     if process.returncode != 0:
-        return _failed(f"exit {process.returncode}", stderr)
+        return failed_text(f"exit {process.returncode}", stderr)
     return stdout
 
 
-def _failed(reason: str, stderr: str) -> str:
+def failed_text(reason: str, stderr: str) -> str:
     """The text of a file for a script that failed: the failure line, then the end of its stderr."""
     tail = stderr.strip()[-STDERR_TAIL:]
     return f"{FAILED_PREFIX} ({reason})\n" + (f"{tail}\n" if tail else "")
 
 
-def _write_output(path: Path, text: str) -> str | None:
+def write_output(path: Path, text: str) -> str | None:
     """Put `text` in `path` through a file beside it and a rename; None, or why it could not be written."""
     temporary = path.with_name(path.name + ".tmp")
     try:

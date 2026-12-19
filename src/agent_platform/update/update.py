@@ -33,7 +33,8 @@ from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.update import (lock as update_lock, log_rotation, record as update_record, resident_checks,
                                    service_reload, timing_log)
-from agent_platform.update._internal import busy, ci_state, fetch_errors, gate, order, steps
+from agent_platform.update._internal import busy, ci_state, command_cost, fetch_errors, gate, order, steps
+from agent_platform.update._internal.command_cost import CommandCost
 from agent_platform.update._internal.timeline import Timeline
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
 
@@ -45,6 +46,9 @@ LOOK_INTERVAL_S = 0.5
 # bootout returns before a service with open terminals has left launchd; waiting for it to leave is the same wait as in
 # the cutover.
 STOP_WAIT_S = 30.0
+# A restart waits this long for the old process to end: a backend with open screens and terminals took over a minute to
+# end under a load of 40, and a new one started before that could not take the port.
+RESTART_STOP_WAIT_S = 180.0
 # A fetch that hangs (a half-open connection) would keep the lock and stop every later run; past this it is a failed
 # fetch of the connection kind.
 FETCH_TIMEOUT_S = 120
@@ -456,8 +460,10 @@ def _commit_to_take(platform: Platform, repo: RepoEntry, checkout: Path, head: s
             why = HELD_CI_RED if state == ci_state.RED else HELD_CI_UNKNOWN
             return None, _hold_back(repo, target, why, reason, entry, held_before, now)
     if repo.verify:
+        costs: list[CommandCost] = []
         with timeline.measure(repo.name, STAGE_VERIFY):
-            failure = gate.verify(checkout, repo.name, take, repo.verify, platform)
+            failure = gate.verify(checkout, repo.name, take, repo.verify, platform, costs=costs)
+        timeline.add_cost(repo.name, STAGE_VERIFY, command_cost.total(costs))
         if failure:
             return None, _hold_back(repo, take, HELD_VERIFY, f"verify failed: {failure}", entry, held_before, now)
     return take, notes
@@ -530,19 +536,41 @@ def _run_step(manifest: Manifest, platform: Platform, repo: RepoEntry, step: str
     if step != steps.RESTART:
         raise UpdateError(f"{repo.name}: unknown step {step}")
     for label in labels:
-        _restart(launchctl, label)
+        _restart(platform, launchctl, label)
     return [f"restart {label}" for label in labels]
 
 
-def _restart(launchctl: str, label: str) -> None:
-    """Restart a loaded service in place and return once it runs, and still runs as the same process a moment later."""
-    done = subprocess.run([launchctl, "kickstart", "-k", f"{launchd.domain()}/{label}"], capture_output=True, text=True)
-    if done.returncode != 0:
-        raise UpdateError(f"restart {label}: kickstart exited {done.returncode}: {done.stderr.strip()[-300:]}")
+def _restart(platform: Platform, launchctl: str, label: str) -> None:
+    """Restart a loaded service: take it out, wait until its old process has ended and let go of its port, load it
+    again, and return once it runs and still runs as the same process a moment later.
+
+    `kickstart -k` starts the new process while the old one is still ending; under load the new one then could not take
+    the port, exited, and launchd's own restart came two minutes later. A failure after the service was taken out
+    loads it again, so that a failed restart does not leave it down.
+    """
+    plist = platform.in_home(f"Library/LaunchAgents/{label}.plist")
+    waits = _waits()
+    old_pid = launchd.running_pid(launchctl, label)
     try:
-        launchd.wait_until_running(launchctl, label, _waits())
+        launchd.bootout(launchctl, label, wait_s=RESTART_STOP_WAIT_S, look_s=waits.look_s)
+        launchd.wait_until_exited(old_pid, wait_s=RESTART_STOP_WAIT_S, look_s=waits.look_s)
+        # Something else (the client's watchdog) may have loaded it while it was out.
+        if not launchd.is_loaded(launchctl, label):
+            launchd.bootstrap(launchctl, plist)
+        launchd.wait_until_running(launchctl, label, waits)
     except launchd.LaunchdError as error:
-        raise UpdateError(f"restart {label}: {error}") from error
+        raise UpdateError(f"restart {label}: {error}{_load_again(launchctl, label, plist)}") from error
+
+
+def _load_again(launchctl: str, label: str, plist: Path) -> str:
+    """Load a service that a failed restart left out of launchd; what to add to the failure message."""
+    if launchd.is_loaded(launchctl, label):
+        return ""
+    try:
+        launchd.bootstrap(launchctl, plist)
+    except launchd.LaunchdError as error:
+        return f" (and it could not be loaded again: {error})"
+    return " (loaded again)"
 
 
 def _waits() -> launchd.Waits:

@@ -68,6 +68,19 @@ def bootout(launchctl: str, label: str, *, wait_s: float, look_s: float) -> None
         time.sleep(look_s)
 
 
+def wait_until_exited(pid: int | None, *, wait_s: float, look_s: float) -> None:
+    """Return once the process `pid` has ended; at once for None (nothing was running).
+
+    launchd stops listing a service when its job ends, but a process that is slow to end, as a server shutting down
+    under load is, can still hold its port; a new instance started before it is gone cannot take the port.
+    """
+    deadline = time.monotonic() + wait_s
+    while pid is not None and _is_running(pid):
+        if time.monotonic() > deadline:
+            raise LaunchdError(f"process {pid} still running {wait_s:g} s after bootout")
+        time.sleep(look_s)
+
+
 def bootstrap(launchctl: str, plist_path: Path) -> None:
     """Load the plist into the user's domain."""
     done = subprocess.run([launchctl, "bootstrap", domain(), str(plist_path)], capture_output=True, text=True)
@@ -85,3 +98,14 @@ def wait_until_running(launchctl: str, label: str, waits: Waits) -> None:
     time.sleep(waits.settle_s)
     if running_pid(launchctl, label) != pid:
         raise LaunchdError(f"process {pid} did not stay up for {waits.settle_s:g} s")
+
+
+def _is_running(pid: int) -> bool:
+    """Whether a process with this id exists (one of another user counts too)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True

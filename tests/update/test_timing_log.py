@@ -121,3 +121,15 @@ def test_the_stages_of_a_repository_that_failed_are_added_with_its_timeline() ->
 
 def test_the_log_is_in_the_folder_of_the_log_of_the_last_failed_check() -> None:
     assert Path(timing_log.TIMING_FILE).parent == Path(gate.FAILURE_LOG).parent
+
+
+@pytest.mark.skipif(not gate.command_cost.timed(("x",)) != ("x",), reason="/usr/bin/time -l is read on macOS")
+def test_the_verify_stage_of_a_line_carries_the_cost_of_its_commands(made: Made) -> None:
+    made.declare(verify=(("sh", "-c", "sleep 0.2"),))
+    made.push({"backend/app.py": "a = 2\n"})
+    made.run()
+    [line] = timing_lines(made)
+    verify = next(each for each in line["stages"] if each["repo"] == "tool" and each["stage"] == "verify")
+    assert verify["max_rss_mb"] > 0 and verify["user_s"] >= 0 and verify["sys_s"] >= 0
+    other = [each for each in line["stages"] if each["stage"] != "verify"]
+    assert all("max_rss_mb" not in each for each in other)

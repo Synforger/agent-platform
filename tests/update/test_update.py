@@ -1,5 +1,6 @@
 """`platform update` against a made-up remote and a made-up launchctl: what moves, what runs, what waits."""
 import dataclasses
+import subprocess
 import re
 
 from agent_platform.core.manifest import ServiceEntry
@@ -20,7 +21,7 @@ def test_a_backend_change_is_pulled_built_and_restarts_only_the_resident_service
     assert failures == 0
     assert made.head(made.checkout) == made.head(made.upstream)
     assert made.built.read_text() == "built\n"
-    assert len(made.restarts()) == 1 and made.restarts()[0].endswith("/com.example.tool")
+    assert len(made.restarts()) == 1 and made.restarts()[0].endswith("/Library/LaunchAgents/com.example.tool.plist")
     assert lines[-1] == "restart com.example.tool"
 
 
@@ -180,3 +181,23 @@ def test_every_line_of_the_log_ends_with_the_seconds_of_its_stage_and_a_last_lin
     assert stamped[:3] == [f"{line} ({took:.1f}s)" for line, took in zip(lines, seconds)]
     assert stamped[-1] == "total   platform update (12.3s)"
     assert update.with_seconds([], [], 1.0) == []
+
+
+def test_a_restart_takes_the_service_out_and_loads_it_again_only_after_the_old_process_has_ended(made: Made) -> None:
+    old = subprocess.run(["sh", "-c", "sleep 3 & echo $!"], capture_output=True, text=True).stdout.strip()
+    made.old_pid.write_text(old)
+    made.push({"backend/app.py": "a = 2\n"})
+    lines, failures = made.run()
+    assert failures == 0 and lines[-1] == "restart com.example.tool"
+    assert "old-process-alive" not in made.calls()
+    calls = [call.split()[0] for call in made.calls() if call.split()[0] in ("bootout", "bootstrap")]
+    assert calls == ["bootout", "bootstrap"] and not any(call.startswith("kickstart") for call in made.calls())
+
+
+def test_a_service_that_will_not_leave_is_a_failure_and_nothing_is_loaded_over_it(made: Made, monkeypatch) -> None:
+    monkeypatch.setattr(update, "RESTART_STOP_WAIT_S", 0.3)
+    made.stuck.touch()
+    made.push({"backend/app.py": "a = 2\n"})
+    lines, failures = made.run()
+    assert failures == 1 and "still loaded" in lines[-1]
+    assert made.restarts() == [] and made.record()["owed"] == ["restart"]

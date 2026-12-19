@@ -154,11 +154,24 @@ def test_a_run_with_no_new_commit_and_a_fresh_output_does_not_start_the_checks(m
     assert not agent.pid_file.exists()
 
 
-def test_an_agent_without_an_executable_script_is_left_alone(made: Made) -> None:
+def test_an_agent_without_the_script_is_left_alone(made: Made) -> None:
+    (made.platform.root / "agents/empty").mkdir(parents=True)
+    assert made.run() == ([], 0)
+
+
+def test_a_script_without_execute_permission_is_not_run_and_the_output_file_says_so(made: Made) -> None:
     agent = Agent(made, executable=False)
-    (made.platform.root / "agents/empty").mkdir()
-    lines, _ = made.run()
-    assert lines == [] and agent.runs() == 0 and not agent.output.exists() and not agent.pid_file.exists()
+    lines, failures = made.run()
+    script = agent.folder / resident_checks.SCRIPT
+    assert agent.runs() == 0 and not agent.pid_file.exists() and failures == 0
+    assert agent.output.read_text().splitlines()[0] == f"resident_checks: failed (not executable: {script})"
+    assert len(lines) == 1 and lines[0].startswith("failed  agents/body: resident checks not run")
+    assert made.run() == ([], 0)
+    script.chmod(0o755)
+    agent.age(OVER_AN_HOUR_S)
+    made.run()
+    agent.wait_for_run(1)
+    wait_until(lambda: "disk ok" in agent.output.read_text(), "the output of the script that now can run")
 
 
 def test_a_script_that_exits_non_zero_leaves_a_file_that_says_so_and_nothing_of_the_one_before(made: Made) -> None:

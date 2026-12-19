@@ -1,19 +1,23 @@
 """What `platform update` asks before it takes a new head: green Actions, commands that pass in a fresh checkout, an
 activation that works; and a repository a machine stands still."""
 import json
+import os
 import subprocess
+import time
 
 import pytest
 
 from agent_platform.core.manifest import load
 from agent_platform.core.platform import Platform
 from agent_platform.update import update
-from agent_platform.update._internal import ci_state, gate
+from agent_platform.update._internal import ci_state, command_cost, gate
 from conftest import git
 from tool_checkout import Made, made  # noqa: F401  (the fixture)
 
 GITHUB = "git@github.com:Synforger/tool.git"
 GREEN = ("test", "completed", "success")
+# Whether commands are run under `/usr/bin/time -l` on this machine.
+TIMED = command_cost.timed(("x",)) != ("x",)
 RED = ("test", "completed", "failure")
 RUNNING = ("test", "in_progress", None)
 
@@ -357,6 +361,23 @@ def test_the_new_repository_fields_are_read_as_tuples(tmp_path) -> None:
         True, (("bats", "t.bats"), ("bash", "doctor.sh")), ("bash", "boot.sh"), "why")
 
 
+def test_the_long_commands_of_a_full_check_are_read_beside_verify_and_the_product_keeps_the_install_tests_there() -> None:
+    from pathlib import Path
+    product = load(Path(__file__).resolve().parents[2])
+    guard = next(repo for repo in product.repos if repo.name == "guard-dispatcher")
+    assert [command[1] for command in guard.verify] == ["scripts/doctor.sh", "scripts/self-test.sh"]
+    assert guard.verify_full == (("python3", ".tooling/runners/run_bats.py", "--limit", "120", "tests/scripts/install.bats"),)
+
+
+def test_the_memory_guard_is_a_service_the_manifest_restarts_when_its_code_changes() -> None:
+    from pathlib import Path
+    product = load(Path(__file__).resolve().parents[2])
+    service = next(each for each in product.services if each.label == "com.synforger.memguard")
+    repo = next(each for each in product.repos if each.name == service.tool)
+    assert service.keep_alive and service.program[-1] == "memguard"
+    assert "src/agent_platform/memguard/" in repo.restart_on
+
+
 def test_the_activation_runs_after_the_environment_and_the_build_and_before_the_restart(made: Made) -> None:
     from agent_platform.update._internal import steps
     made.declare(activate=("true",), restart_on=("backend/",))
@@ -421,3 +442,53 @@ def test_a_check_that_fails_without_naming_a_test_shows_the_end_of_both_streams(
     (tmp_path / "check.sh").write_text("echo the last word; echo a warning >&2; exit 3")
     said = gate.run(("sh", "check.sh"), tmp_path, platform, timeout_s=60)
     assert "exited 3" in said and "the last word" in said and "a warning" in said
+
+
+def test_a_verify_folder_a_killed_run_left_registered_is_cleared_and_the_head_is_checked(made: Made) -> None:
+    commit = made.head(made.checkout)
+    leftover = made.platform.root / gate.VERIFY_DIR / f"tool-{commit[:12]}"
+    leftover.parent.mkdir(parents=True)
+    git("worktree", "add", "--detach", "-q", str(leftover), commit, cwd=made.checkout)
+    assert leftover.is_dir()
+    assert gate.verify(made.checkout, "tool", commit, (("true",),), made.platform) is None
+    assert not leftover.exists()
+    assert made.checkout.joinpath(".git/worktrees").exists() is False or not list(made.checkout.joinpath(".git/worktrees").iterdir())
+
+
+def test_a_registration_whose_folder_is_gone_does_not_stop_the_check(made: Made) -> None:
+    commit = made.head(made.checkout)
+    gone = made.platform.root / gate.VERIFY_DIR / f"tool-{commit[:12]}"
+    gone.parent.mkdir(parents=True)
+    git("worktree", "add", "--detach", "-q", str(gone), commit, cwd=made.checkout)
+    subprocess.run(["rm", "-rf", str(gone)], check=True)
+    assert gate.verify(made.checkout, "tool", commit, (("true",),), made.platform) is None
+
+
+@pytest.mark.skipif(not TIMED, reason="/usr/bin/time -l is read on macOS")
+def test_the_cost_of_each_command_is_taken_from_the_time_report_and_kept_out_of_the_failure_text(made: Made) -> None:
+    commit = made.head(made.checkout)
+    costs: list[command_cost.CommandCost] = []
+    failure = gate.verify(made.checkout, "tool", commit, (("sh", "-c", "echo oops >&2; exit 3"),), made.platform, costs=costs)
+    assert len(costs) == 1 and "oops" in failure and "maximum resident set size" not in failure
+    assert gate.verify(made.checkout, "tool", commit, (("true",), ("sh", "-c", "sleep 0.2")), made.platform, costs=costs) is None
+    assert len(costs) == 3 and all(each.max_rss_mb > 0 for each in costs)
+
+
+def test_a_command_that_hangs_is_killed_with_what_it_started(made: Made, tmp_path) -> None:
+    marker = tmp_path / "child-pid"
+    failure = gate.run(("sh", "-c", f'sleep 30 & echo $! > "{marker}"; wait'), made.checkout, made.platform, timeout_s=1)
+    assert "still running after 1 s" in failure
+    child = int(marker.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(child)
+
+
+def _alive(pid: int) -> bool:
+    """Whether a process with this id exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
