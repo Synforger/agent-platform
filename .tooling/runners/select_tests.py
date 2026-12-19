@@ -8,10 +8,10 @@ declaration covers and the notes:
   test-select: kind=<none|part|all> areas=<area names, separated by commas, or -> files=<count>
 
 `all` also when the change cannot be read (the base branch cannot be fetched) and when `TEST_SELECT=all` is set,
-which a run of everything sets (the push job of ci.yml, unless the repository chose `ci_push_select: diff`).
+which a run of everything sets (the push job of ci.yml when the repository chose `ci_push_select: all`).
 `TEST_BASE=<commit>` names the commit a run starts from, and the change is then the paths that differ from that
-commit, with no fetch: the push job of ci.yml sets it to the push event's `before` when the repository chose
-`ci_push_select: diff`, so every shard job reads the same change. A `TEST_BASE` that is all zeros (a new branch) or
+commit, with no fetch: the push job of ci.yml sets it to the push event's `before` unless the repository chose
+`ci_push_select: all`, so every shard job reads the same change. A `TEST_BASE` that is all zeros (a new branch) or
 that this clone does not hold reads as a change that cannot be read, so every test runs. `TEST_SELECT=all` wins
 over `TEST_BASE`. `--files` prints only the test files, for a stack whose
 runner takes a list of files; with no file selected it prints nothing, so guard an empty list before passing it on.
