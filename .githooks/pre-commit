@@ -1,5 +1,6 @@
 #!/bin/bash
-# The template's commit hook: the branch guard, the secret scan, the template drift check, then the
+# The template's commit hook: the branch guard, the secret scan, the template drift check, the light first
+# steps of `task ci` (test contracts, docs check, versions: .tooling/local-ci/commit_gate_checks.py), then the
 # repository's own steps in .githooks/pre-commit.repo. Distributed: change it in the template repository.
 # The machine-wide anon baseline runs in guard-dispatcher AFTER this hook (AND-composition): do not
 # duplicate the anon scan here.
@@ -46,7 +47,16 @@ if [ -f "${drift}" ] || [ -f "${root}/.tooling/repo/template-lock.txt" ]; then
 fi
 
 # -----------------------------------------------------------------------------
-# 4. The repository's own steps.
+# 4. The light first steps of `task ci` (a few seconds in all): a commit that would turn them red is refused here,
+#    and not after the push. The script skips the steps whose file the repository does not have.
+# -----------------------------------------------------------------------------
+gate_checks="${root}/.tooling/local-ci/commit_gate_checks.py"
+if [ -f "${gate_checks}" ]; then
+    python3 "${gate_checks}" --root "${root}"
+fi
+
+# -----------------------------------------------------------------------------
+# 5. The repository's own steps.
 # -----------------------------------------------------------------------------
 if [ -f "${root}/.githooks/pre-commit.repo" ]; then
     bash "${root}/.githooks/pre-commit.repo"
