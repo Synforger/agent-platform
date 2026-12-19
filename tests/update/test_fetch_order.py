@@ -1,6 +1,6 @@
 """`platform update` with several repositories: their fetches are made at once, a repository with a new head is taken
-before the ones with nothing to take (the newest first, the manifest's own repository last), and a failed fetch of
-one leaves the others alone."""
+before the ones with nothing to take (the newest first, the manifest's own repository last, and the ones with `verify` commands after
+the others), and a failed fetch of one leaves the others alone."""
 import json
 import os
 import subprocess
@@ -25,7 +25,7 @@ SOME_DAY = 1_700_000_000
 class Several:
     """A platform with one auto-updated repository per name, each cloned from its own made-up remote."""
 
-    def __init__(self, tmp_path: Path, names: list[str]) -> None:
+    def __init__(self, tmp_path: Path, names: list[str], *, verified: tuple[str, ...] = ()) -> None:
         self.platform = Platform(root=tmp_path / "root", home=tmp_path / "home")
         self.upstreams: dict[str, Path] = {}
         repos = []
@@ -34,7 +34,8 @@ class Several:
             git("clone", "-q", "-b", "develop", url, str(self.platform.root / "tools" / name))
             self.upstreams[name] = tmp_path / f"{name}-upstream"
             git("clone", "-q", "-b", "develop", url, str(self.upstreams[name]))
-            repos.append(RepoEntry(name=name, url=url, path=f"tools/{name}", branch="develop", auto_update=True))
+            repos.append(RepoEntry(name=name, url=url, path=f"tools/{name}", branch="develop", auto_update=True,
+                                   verify=(("true",),) if name in verified else ()))
         self.manifest = Manifest(folders=(), roles=("state",), envs="envs", repos=tuple(repos), services=())
 
     def push(self, name: str, committed_at: int) -> None:
@@ -87,6 +88,19 @@ def test_a_repository_with_a_new_head_is_taken_before_the_others_and_the_newest_
     assert several.taken_order() == ["d", "c", "a", "b", "manifest"]
 
 
+def test_a_repository_that_runs_verify_commands_is_taken_after_the_others_with_a_new_head(tmp_path: Path) -> None:
+    several = Several(tmp_path, ["a", "b", "manifest", "c", "d"], verified=("d", "manifest"))
+    several.push("a", SOME_DAY + 1_000)
+    several.push("c", SOME_DAY + 2_000)
+    several.push("d", SOME_DAY + 3_000)
+    several.push("manifest", SOME_DAY + 4_000)
+    lines, failures = several.run()
+    assert failures == 0
+    assert [line.split()[1] for line in lines if line.startswith("pulled")] == [
+        "tools/c", "tools/a", "tools/d", "tools/manifest"]
+    assert several.taken_order() == ["c", "a", "b", "d", "manifest"]
+
+
 def test_the_order_of_the_manifest_is_kept_for_the_repositories_with_nothing_new(tmp_path: Path) -> None:
     several = Several(tmp_path, ["a", "manifest", "b", "c"])
     assert several.run() == ([], 0)
@@ -98,6 +112,10 @@ def test_the_order_puts_new_heads_first_newest_first_and_the_own_repository_last
     assert order.processing_order(names, {}) == ["a", "b", "c", "d", order.OWN_REPO]
     assert order.processing_order(names, {"b": 5, "d": 9, order.OWN_REPO: 99}) == ["d", "b", "a", "c", order.OWN_REPO]
     assert order.processing_order(names, {"a": 5, "c": 5}) == ["a", "c", "b", "d", order.OWN_REPO]
+    assert order.processing_order(names, {"a": 5, "b": 9, "c": 7}, frozenset({"b", "d"})) == [
+        "c", "a", "d", "b", order.OWN_REPO]
+    assert order.processing_order(names, {order.OWN_REPO: 99}, frozenset({order.OWN_REPO})) == [
+        "a", "b", "c", "d", order.OWN_REPO]
 
 
 def test_a_fetch_that_fails_for_one_repository_does_not_stop_the_others(tmp_path: Path) -> None:
