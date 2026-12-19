@@ -151,7 +151,8 @@ jobs:
               checksum=0543b0844a725814c0412d3f4bed12873ce9ed0da207b15775f63a97d734aac0 ;;
             *) echo "::error::no pinned go-task archive for a ${RUNNER_OS} ${RUNNER_ARCH} runner"; exit 1 ;;
           esac
-          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output task.tar.gz \
+          # The release download at times answers 403 for half a minute or more: a fixed wait rides it out where doubling from 1 s gave up after 37 s.
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 30 --output task.tar.gz \
             "https://github.com/go-task/task/releases/download/${TASK_VERSION}/task_${platform}.tar.gz"
           echo "${checksum}  task.tar.gz" | shasum -a 256 --check -
           mkdir -p "${RUNNER_TEMP}/bin"
