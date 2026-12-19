@@ -29,6 +29,12 @@ to = "tools/claude-pwa-client/bin/tabs"
 at = ".local/bin/cpc"
 to = "tools/claude-pwa-client/bin/cpc"
 
+# The admission command for heavy runs (tests, builds, browser runs): it waits until the machine has room, then runs
+# the command after `--`. Its one source is the template's runner, so every agent folder types the same name.
+[[link]]
+at = ".local/bin/heavy-run"
+to = "tools/personal-template/_core/.tooling/runners/heavy_run.py"
+
 # Commands written as small scripts into ~/.local/bin: each runs a tool's entry point in the tool's environment.
 [[command]]
 name = "pptx-agent-maker"
