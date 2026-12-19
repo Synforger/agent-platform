@@ -5,8 +5,8 @@ name: CI
 # a trigger to run the same `task ci` on pull requests, so external
 # contributors get a status check without owning the guard machinery.
 # A push to the repository's base branch (`base_branch` of .tooling/repo/repo-choices.yaml) runs the same
-# `task ci` after each merge: with every test (TEST_SELECT=all), or, with `ci_push_select: diff`, with the tests the
-# push's own changes need (TEST_BASE=<the commit before the push>; see select_tests.py).
+# `task ci` after each merge, with the tests the push's own changes need (TEST_BASE=<the commit before the push>; see
+# select_tests.py), or, with `ci_push_select: all`, with every test (TEST_SELECT=all).
 # With `ci_shards: N` above 1 the gates run as N jobs, each with TEST_SHARD=<k>/<N>: the bats runner runs the k-th
 # of N shards of the selected test files, and the checks that are no test run in every job.
 #
@@ -101,7 +101,7 @@ jobs:
         id: push_select
         run: |
           file=.tooling/repo/repo-choices.yaml
-          select=all
+          select=diff
           if line="$(grep '^ci_push_select:' "${file}" 2>/dev/null)"; then
             select="$(printf '%s\n' "${line}" \
               | sed -nE "s/^ci_push_select:[[:space:]]*[\"']?([A-Za-z]+)[\"']?[[:space:]]*(#.*)?$/\1/p")"
@@ -165,8 +165,8 @@ jobs:
         run: python3 .tooling/template/check_drift.py
       - name: Run the local gate suite
         env:
-          # After a push to the base branch every test runs, or with `ci_push_select: diff` the tests the push's changes
-          # need, from the commit before the push; for a pull request the tests a change needs. A run started by hand or
+          # After a push to the base branch the tests the push's changes need run, from the commit before the push, or with
+          # `ci_push_select: all` every test; for a pull request the tests a change needs. A run started by hand or
           # on a schedule has no change to select by, so it runs every test.
           TEST_SELECT: ${{ ((github.event_name == 'push' && needs.choices.outputs.push_select == 'all') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'all' || '' }}
           TEST_BASE: ${{ github.event_name == 'push' && needs.choices.outputs.push_select == 'diff' && github.event.before || '' }}
