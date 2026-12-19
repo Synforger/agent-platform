@@ -1,54 +1,58 @@
-"""Run each agent's machine-state checks after an update and keep what they print where the agent's startup reads it.
+"""Start each agent's machine-state checks after an update, without waiting for them.
 
-Called by update.py while it holds the update's lock, so one run at a time measures the machine. An agent that ships an
-executable `.tooling/startup/resident-checks.sh` gets it run with its own folder as the working directory, and the
-script's stdout is put in `state/startup/<agent>/resident.txt` (written beside it and renamed, so a reader never sees half
-a file). They run only when due.py says so: when the update took a new commit into a repository, or the agent's output
-is missing or an hour old. A script that exits non-zero, cannot be started or runs past TIMEOUT_S leaves
-a file whose first line says so and nothing of what the file held before.
+Called by update.py while it holds the update's lock. An agent that ships an executable
+`.tooling/startup/resident-checks.sh` gets it run with its own folder as the working directory, in a process of its own
+(resident_run.py) that the update starts and does not wait for: the script can take minutes, and the update's lock and
+the repositories behind it must not wait on that. The process puts the script's stdout in
+`state/startup/<agent>/resident.txt`. The checks are started only when due.py says so: when the update took a new commit
+into a repository, or the agent's output is missing or an hour old. While a process of an agent is still running, which
+its pid file in the same folder says (the process writes it as it starts), no second one is started. A script that
+exits non-zero, cannot be started or runs past TIMEOUT_S leaves a file whose first line says so and nothing of what the
+file held before.
 """
 import os
-import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from agent_platform.core.platform import Platform
-from agent_platform.update._internal import due
+from agent_platform.update import resident_run
+from agent_platform.update._internal import due, running_pid
 from agent_platform.update._internal.timeline import Timeline
 
 AGENTS_DIR = "agents"
 SCRIPT = ".tooling/startup/resident-checks.sh"
 OUTPUT_DIR = "state/startup"
 OUTPUT_FILE = "resident.txt"
-FAILED_PREFIX = "resident_checks: failed"
-# A stage of the timing log is named for the agent it ran for.
+PID_FILE = "resident.pid"
+# A stage of the timing log is named for the agent it was started for.
 STAGE_PREFIX = "resident-checks:"
-# A script that hangs would keep the update's lock, and every repository's update would stop behind it.
+# A script that hangs would keep its pid file, and the checks of that agent would never start again.
 TIMEOUT_S = 300
-# How much of a failed script's stderr follows the failure line.
-STDERR_TAIL = 500
 
 
 def run_due(platform: Platform, timeline: Timeline, *, pulled: bool) -> int:
-    """Run the checks of every agent that is due, one after another, and return the failures (outputs not written).
+    """Start the checks of every agent that is due and not already running, and return the failures (processes that
+    could not be started).
 
-    The seconds of each agent go into `timeline` as a stage named for it. A script that failed adds a line, not a failure:
-    the agent reads that from the first line of its file.
+    The seconds each start took go into `timeline` as a stage named for the agent, and a line says it started.
     """
     failures = 0
     for agent in _agents_with_script(platform):
-        output = platform.root / OUTPUT_DIR / agent.name / OUTPUT_FILE
+        folder = platform.root / OUTPUT_DIR / agent.name
+        output = folder / OUTPUT_FILE
         if not due.is_due(pulled=pulled, output_age_s=_age_s(output)):
             continue
+        if running_pid.is_alive(folder / PID_FILE):
+            continue
         with timeline.measure(None, f"{STAGE_PREFIX}{agent.name}"):
-            text, reason = _run_script(platform, agent)
-            written = _write_output(output, text)
-        if written:
+            started = _start(platform, agent, folder)
+        if started:
             failures += 1
-            timeline.add([f"failed  {AGENTS_DIR}/{agent.name}: resident.txt not written: {written}"])
-        elif reason:
-            timeline.add([f"skip    {AGENTS_DIR}/{agent.name}: resident checks failed ({reason})"])
+            timeline.add([f"failed  {AGENTS_DIR}/{agent.name}: resident checks not started: {started}"])
+        else:
+            timeline.add([f"started {AGENTS_DIR}/{agent.name}: resident checks"])
     return failures
 
 
@@ -69,43 +73,23 @@ def _age_s(path: Path) -> float | None:
         return None
 
 
-def _run_script(platform: Platform, agent: Path) -> tuple[str, str | None]:
-    """Run the agent's script and return the text for its file and why it failed (None when it did not).
+def _with_package_on_path() -> dict[str, str]:
+    """The environment of the update with the folder holding this package on PYTHONPATH: `bin/platform` puts it on
+    sys.path of its own process only, so a process started with `-m` would not find the package."""
+    source = str(Path(resident_run.__file__).resolve().parents[2])
+    inherited = os.environ.get("PYTHONPATH")
+    return {**os.environ, "PYTHONPATH": f"{source}{os.pathsep}{inherited}" if inherited else source}
 
-    The script runs in a group of its own, so that what it started goes with it when TIMEOUT_S ends it.
-    """
+
+def _start(platform: Platform, agent: Path, folder: Path) -> str | None:
+    """Start the process that runs the agent's checks, cut from the update's streams and session; None, or why it could
+    not be started."""
+    command = [sys.executable, "-m", resident_run.__name__, "--agent", str(agent), "--script", str(agent / SCRIPT),
+               "--output", str(folder / OUTPUT_FILE), "--pid-file", str(folder / PID_FILE),
+               "--root", str(platform.root), "--timeout", str(TIMEOUT_S)]
     try:
-        process = subprocess.Popen([str(agent / SCRIPT)], cwd=agent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True, start_new_session=True,
-                                   env={**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)})
-    except OSError as error:
-        return _failed(f"cannot start: {error}", ""), f"cannot start: {error}"
-    try:
-        stdout, stderr = process.communicate(timeout=TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        reason = f"still running after {TIMEOUT_S:g} s, stopped"
-        return _failed(reason, ""), reason
-    if process.returncode != 0:
-        reason = f"exit {process.returncode}"
-        return _failed(reason, stderr), reason
-    return stdout, None
-
-
-def _failed(reason: str, stderr: str) -> str:
-    """The text of a file for a script that failed: the failure line, then the end of its stderr."""
-    tail = stderr.strip()[-STDERR_TAIL:]
-    return f"{FAILED_PREFIX} ({reason})\n" + (f"{tail}\n" if tail else "")
-
-
-def _write_output(path: Path, text: str) -> str | None:
-    """Put `text` in `path` through a file beside it and a rename; None, or why it could not be written."""
-    temporary = path.with_name(path.name + ".tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, path)
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=_with_package_on_path())
     except OSError as error:
         return str(error)
     return None

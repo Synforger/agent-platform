@@ -8,8 +8,9 @@ and done on the next run, even when no new commit has arrived. The record also k
 last owed for (`applied`), so a checkout someone pulled by hand still gets the sync, prepare and restart its move
 needs on the next run. At the end of each run the plists of the resident
 services are made again from the declaration, the services that have none installed yet are installed and started, and
-those whose installed plist differs are reloaded (service_reload.py). Then each agent's machine-state checks run, when
-a repository took a new commit this run or the agent's output is an hour old (resident_checks.py). A repository can
+those whose installed plist differs are reloaded (service_reload.py). Then each agent's machine-state checks are started
+in a process of their own, which the run does not wait for, when a repository took a new commit this run or the agent's
+output is an hour old (resident_checks.py). A repository can
 also ask for more before a new head is taken: GitHub's Actions green on it (`require_ci`), commands that pass in a fresh checkout of it (`verify`),
 and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
 still with `freeze`. What was held back, and why, is in the record.
@@ -212,7 +213,8 @@ def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict]
 
     Each repository is looked at first, then the fetches of those to take are all made at once, since a fetch is
     seconds of waiting on the network and none needs another's. Then they are taken one at a time, in the order
-    order.py gives: a branch with a new head first, the newest head first.
+    order.py gives: a branch with a new head first, the newest head first, and those that run `verify` commands after the
+    others.
     """
     runs = {repo.name: _start_run(repo, repos) for repo in manifest.repos if repo.auto_update}
     failures = 0
@@ -223,7 +225,8 @@ def _update_repos(manifest: Manifest, platform: Platform, repos: dict[str, dict]
     for run in fetching:
         run.made.record(run.repo.name, STAGE_FETCH, fetched[run.repo.name].seconds)
     committed_at = _new_head_times(platform, [run for run in fetching if fetched[run.repo.name].error is None])
-    for name in order.processing_order(list(runs), committed_at):
+    verified = frozenset(name for name, run in runs.items() if run.repo.verify)
+    for name in order.processing_order(list(runs), committed_at, verified):
         run = runs[name]
         if run.fetching:
             run.made.resume()
