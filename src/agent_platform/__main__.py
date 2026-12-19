@@ -1,4 +1,4 @@
-"""The `platform` command: read the arguments and call build, check, cutover, rollback, update or records.
+"""The `platform` command: read the arguments and call build, check, cutover, rollback, update, records or memguard.
 
 Called by bin/platform. Exit status 0 when the step finished clean, 1 when it found or hit a problem.
 """
@@ -14,6 +14,7 @@ from agent_platform._common import launchd
 from agent_platform.build import build as build_step
 from agent_platform.check import check as check_step
 from agent_platform.cutover import cutover as cutover_step
+from agent_platform.memguard import MemoryGuard
 from agent_platform.update import update as update_step
 from agent_platform.records import sharing as sharing_step
 from agent_platform.core.manifest import Manifest, load
@@ -40,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
                                 help="a Claude Code process that may keep running (the session driving the cutover)")
     commands.add_parser("rollback", help="undo every cutover step done so far, newest first, and take out the services "
                                          "installed since (resumes if stopped)")
+    commands.add_parser("memguard", help="keep watching the memory and stop the newest heavy bundles while it runs short "
+                                         "(what the com.synforger.memguard service runs)")
     commands.add_parser("update", help="bring each auto-updated checkout to its branch's head, with what the change needs")
     reload_parser = commands.add_parser("reload", help="reload services now, such as one whose program name changed, or "
                                                        "install one that is not installed (run it in front of the Mac)")
@@ -62,6 +65,9 @@ def main(argv: list[str] | None = None) -> int:
         except build_step.BuildError as error:
             print(f"build failed: {error}", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "memguard":
+        MemoryGuard(platform.root).run()
         return 0
     launchctl = os.environ.get("PLATFORM_LAUNCHCTL", "launchctl")
     if args.command == "cutover":

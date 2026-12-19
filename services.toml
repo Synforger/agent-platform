@@ -61,3 +61,17 @@ program = ["{root}/manifest/bin/platform", "update"]
 logs = "{root}/state/platform/logs/update"
 keep_alive = false
 interval = 600
+
+# Watches the machine's memory and stops the newest heavy bundles (the commands in state/platform/heavy-claims/ and the
+# processes under them) while the pressure level is 4 or under 1 GB is available; it lets them go on at level 1 with 2 GB.
+# It kills nothing and writes each stop and resume to state/platform/memguard/stopped.jsonl. A change under
+# src/agent_platform/memguard/ restarts it (repos.toml, `manifest`), and it lets every stopped bundle go on as it ends.
+[[service]]
+label = "com.synforger.memguard"
+tool = "manifest"
+working_directory = "{root}/manifest"
+program = ["{root}/manifest/bin/platform", "memguard"]
+logs = "{root}/state/platform/logs/memguard"
+keep_alive = true
+# A guard that waits behind the work it is there to stop would not stop it.
+process_type = "Interactive"

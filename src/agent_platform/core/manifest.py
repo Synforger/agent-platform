@@ -33,6 +33,9 @@ class RepoEntry:
     require_ci: bool = False
     # Commands run in a fresh checkout of the new head before it is taken; every one must exit 0.
     verify: tuple[tuple[str, ...], ...] = ()
+    # Commands a full check of a head runs besides `verify` (the long ones). `platform update` never reads them: a
+    # person or a nightly run starts them in a fresh checkout of the head.
+    verify_full: tuple[tuple[str, ...], ...] = ()
     # A command run in the checkout after a move (such as re-arming the tool's entry points); if it fails the checkout
     # goes back to where it was. For a tool without an environment or services.
     activate: tuple[str, ...] = ()
@@ -206,8 +209,8 @@ def _repo(entry: dict) -> RepoEntry:
         raise ValueError(f"repo {entry['name']}: freeze needs a reason, so that `platform check` can say why it stands still")
     lists = {key: tuple(entry.get(key, ())) for key in ("prepare", "extras", "restart_on", "restart_ignore",
                                                          "hold_restart", "activate", "check")}
-    verify = tuple(tuple(command) for command in entry.get("verify", ()))
-    return RepoEntry(**{**entry, **lists, "verify": verify})
+    verified = {key: tuple(tuple(command) for command in entry.get(key, ())) for key in ("verify", "verify_full")}
+    return RepoEntry(**{**entry, **lists, **verified})
 
 
 def _merged(product: list[dict], personal: list[dict], *, key: str = "name") -> list[dict]:

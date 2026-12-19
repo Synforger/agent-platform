@@ -14,12 +14,18 @@ from agent_platform.core.platform import Platform
 from agent_platform.update import record, update
 from conftest import git, remote
 
-# Logs every call; `print` answers running with pid 42, or not running while the `down` file exists.
+# Logs every call. `bootout` takes the service out of its list and `bootstrap` puts it back; `print` answers not listed (113)
+# while it is out (a `stuck` file keeps `bootout` from taking it out), else running with the pid in the `old-pid` file (one that no process has, when there is none), or not
+# running while the `down` file exists. A `bootstrap` while the process of `old-pid` still runs adds the line `old-process-alive`.
 LAUNCHCTL = """#!/bin/sh
 echo "$@" >> "{log}"
-if [ "$1" = print ]; then
-  if [ -e "{down}" ]; then printf '\\tstate = not running\\n'; else printf '\\tstate = running\\n\\tpid = 42\\n'; fi
-fi
+case "$1" in
+  bootout) [ -e "{stuck}" ] || touch "{out}" ;;
+  bootstrap) rm -f "{out}"; if kill -0 "$(cat "{old_pid}" 2>/dev/null)" 2>/dev/null; then echo old-process-alive >> "{log}"; fi ;;
+  print)
+    if [ -e "{out}" ]; then exit 113; fi
+    if [ -e "{down}" ]; then printf '\\tstate = not running\\n'; else printf '\\tstate = running\\n\\tpid = %s\\n' "$(cat "{old_pid}" 2>/dev/null || echo 2147483646)"; fi ;;
+esac
 exit 0
 """
 
@@ -50,9 +56,11 @@ class Made:
         self.broken = tmp_path / "prepare-fails"
         self.busy = tmp_path / "busy"
         self.down = tmp_path / "down"
+        self.old_pid = tmp_path / "old-pid"
+        self.stuck = tmp_path / "stuck"
         self.log = tmp_path / "launchctl.log"
         self.launchctl = tmp_path / "launchctl"
-        self.launchctl.write_text(LAUNCHCTL.format(log=self.log, down=self.down))
+        self.launchctl.write_text(LAUNCHCTL.format(log=self.log, down=self.down, out=tmp_path / "out", old_pid=self.old_pid, stuck=self.stuck))
         self.launchctl.chmod(0o755)
         self.ci_answer = tmp_path / "ci.json"
         self.ci_log = tmp_path / "gh.log"
@@ -112,9 +120,12 @@ class Made:
         return record.load(self.platform)["repos"]["tool"]
 
     def restarts(self) -> list[str]:
-        """The kickstart calls the made-up launchctl received."""
-        calls = self.log.read_text().splitlines() if self.log.exists() else []
-        return [call for call in calls if call.startswith("kickstart")]
+        """The `bootstrap` calls the made-up launchctl received: a restart takes the service out and loads it again."""
+        return [call for call in self.calls() if call.startswith("bootstrap")]
+
+    def calls(self) -> list[str]:
+        """Every call the made-up launchctl received, in order."""
+        return self.log.read_text().splitlines() if self.log.exists() else []
 
     def head(self, checkout: Path) -> str:
         """The commit a checkout is at."""

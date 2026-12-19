@@ -6,11 +6,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
 from agent_platform.core.platform import Platform
-from agent_platform.update._internal import ci_state
+from agent_platform.update._internal import ci_state, command_cost
+from agent_platform.update._internal.command_cost import CommandCost
 
 VERIFY_DIR = "cache/platform/verify"
 # How much of a failed command's output is kept for the record and `platform check`.
@@ -185,14 +187,17 @@ def _gh_json(gh: str, path: str) -> tuple[object, str | None]:
 
 
 def verify(checkout: Path, name: str, commit: str, commands: tuple[tuple[str, ...], ...],
-           platform: Platform) -> str | None:
+           platform: Platform, *, costs: list[CommandCost] | None = None) -> str | None:
     """Run each command in a fresh checkout of `commit`; None when all pass, else the first failure's text.
 
-    The fresh checkout is a detached worktree under cache/ and is removed afterwards.
+    The fresh checkout is a detached worktree under cache/ and is removed afterwards. The folder goes before the
+    registrations are pruned: a run that was killed leaves both, and prune keeps the registration of a folder that
+    still exists, so the other order leaves a registration with no folder and `worktree add` refuses it.
+    When `costs` is given, the cost of each command that ran is added to it.
     """
     folder = platform.root / VERIFY_DIR / f"{name}-{commit[:12]}"
-    subprocess.run(["git", "-C", str(checkout), "worktree", "prune"], capture_output=True)
     shutil.rmtree(folder, ignore_errors=True)
+    subprocess.run(["git", "-C", str(checkout), "worktree", "prune"], capture_output=True)
     folder.parent.mkdir(parents=True, exist_ok=True)
     added = subprocess.run(["git", "-C", str(checkout), "worktree", "add", "--detach", "-q", str(folder), commit],
                            capture_output=True, text=True)
@@ -200,7 +205,7 @@ def verify(checkout: Path, name: str, commit: str, commands: tuple[tuple[str, ..
         return f"checkout of {commit[:7]}: {added.stderr.strip()[-OUTPUT_TAIL:]}"
     try:
         for command in commands:
-            failure = run(command, folder, platform, timeout_s=VERIFY_TIMEOUT_S)
+            failure = run(command, folder, platform, timeout_s=VERIFY_TIMEOUT_S, costs=costs)
             if failure:
                 return failure
         return None
@@ -209,33 +214,53 @@ def verify(checkout: Path, name: str, commit: str, commands: tuple[tuple[str, ..
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def run(command: tuple[str, ...], cwd: Path, platform: Platform, *, timeout_s: float) -> str | None:
+def run(command: tuple[str, ...], cwd: Path, platform: Platform, *, timeout_s: float,
+        costs: list[CommandCost] | None = None) -> str | None:
     """Run one command; None when it exits 0, else what to say about it (its words and the end of its output).
 
-    A command still running after `timeout_s` is killed and counts as failed."""
+    A command still running after `timeout_s` is killed with everything it started and counts as failed. When `costs`
+    is given the command runs under `/usr/bin/time -l` and its cost is added to the list.
+    """
     shown = " ".join(command)
     try:
-        done = subprocess.run(list(command), cwd=cwd, capture_output=True, text=True,
-                              env={**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)}, timeout=timeout_s)
+        process = subprocess.Popen(list(command_cost.timed(command) if costs is not None else command), cwd=cwd,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                   env={**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)})
     except OSError as error:
         return f"{shown}: {error}"
+    try:
+        stdout, stderr = process.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        _kill_group(process)
         return f"{shown}: still running after {timeout_s:g} s, stopped"
-    if done.returncode == 0:
+    if costs is not None:
+        cost, stderr = command_cost.split_report(stderr)
+        if cost is not None:
+            costs.append(cost)
+    if process.returncode == 0:
         return None
-    _keep_output(platform, shown, done)
-    named = [line for line in (done.stdout + "\n" + done.stderr).splitlines() if FAILED_TEST_LINE.match(line)]
-    ends = [stream.strip()[-OUTPUT_TAIL:] for stream in (done.stdout, done.stderr) if stream.strip()]
-    return f"{shown} exited {done.returncode}: " + "\n".join(named[:FAILED_TESTS_SHOWN] + ends)
+    _keep_output(platform, shown, process.returncode, stdout, stderr)
+    named = [line for line in (stdout + "\n" + stderr).splitlines() if FAILED_TEST_LINE.match(line)]
+    ends = [stream.strip()[-OUTPUT_TAIL:] for stream in (stdout, stderr) if stream.strip()]
+    return f"{shown} exited {process.returncode}: " + "\n".join(named[:FAILED_TESTS_SHOWN] + ends)
 
 
-def _keep_output(platform: Platform, shown: str, done: subprocess.CompletedProcess) -> None:
+def _kill_group(process: subprocess.Popen) -> None:
+    """Kill the command's process group (it runs in a group of its own) and collect what it left."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        # The group ended between the timeout and the kill; there is nothing left to stop.
+        pass
+    process.communicate()
+
+
+def _keep_output(platform: Platform, shown: str, returncode: int, stdout: str, stderr: str) -> None:
     """Keep a failed command's whole output. Not being able to write it does not change the answer."""
     path = platform.root / FAILURE_LOG
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{shown} exited {done.returncode}\n--- stdout\n{done.stdout}\n--- stderr\n{done.stderr}",
-                        encoding="utf-8")
+        path.write_text(f"{shown} exited {returncode}\n--- stdout\n{stdout}\n--- stderr\n{stderr}", encoding="utf-8")
     except OSError:
         # The caller already reports the failure; the log only helps to read it.
         pass

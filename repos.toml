@@ -16,7 +16,11 @@
 # hold_restart a command that exits 0 while the tool is busy; a restart (or the reload of a service's plist) then waits
 #        for a later run. A service in services.toml can declare its own `hold_restart`, which then wins
 # require_ci true when a new head is taken only after every GitHub Actions run on it has finished green
-# verify  commands (each a list) run in a fresh checkout of the new head before it is taken; all must exit 0
+# verify  commands (each a list) run in a fresh checkout of the new head before it is taken; all must exit 0. They
+#        run on the machine that is also in use, under the update's lock, so they are the short checks of this machine
+#        (a few seconds to a minute or two); a long suite belongs in verify_full
+# verify_full commands (each a list) a full check of a head runs besides `verify`, in the same kind of fresh checkout.
+#        `platform update` does not read this key: it is for a person or a run at night that is not holding the lock
 # activate a command run in the checkout after it moved (such as re-arming the tool's entry points); if it fails the
 #        checkout goes back to where it was, and the head that failed is not tried again until a newer one arrives
 # freeze  a reason: this machine leaves the repository where it is (written in config/platform/repos.toml on that
@@ -51,19 +55,18 @@ branch = "develop"
 template = "personal-template"
 auto_update = true
 # Every message and push goes through the guard, so a broken version must not reach a machine: only a head whose
-# Actions (the whole suite) are green is taken, and this machine then checks it in a fresh checkout (the install tests,
-# the doctor, which reads this machine's setup, and the self-test, which has the new entry guard judge its call forms
-# under this machine's configuration and fails on an exception or a timeout) before the clone moves. The clone itself
+# Actions (the whole suite) are green is taken, and this machine then checks it in a fresh checkout (the doctor, which
+# reads this machine's setup, and the self-test, which has the new entry guard judge its call forms under this
+# machine's configuration and fails on an exception or a timeout) before the clone moves. The clone itself
 # is what runs, so `bootstrap-machine.sh` afterwards points the machine's entry points at it and ends with the doctor;
 # if that fails the clone goes back.
-# The install tests run through the guard's own test runner, which runs its files side by side as this machine's load
-# line allows (one at a time while the line is narrow or stop; the verify passes AGENT_PLATFORM_ROOT, which the runner
-# reads the line from). A machine whose file scanning holds the first touch of a new repository for 12 to 36 s timed
-# the tests out under CI's 17 s on a head that was green on GitHub and kept the guard back for hours, so the runner's
-# limit here gives each test 120 s; the 600 s limit of a verify command still bounds the whole run.
+# The install tests (about 60 tests, 148 s on an idle machine, over 600 s on a busy one) are in verify_full: GitHub's
+# Actions ran them on this head (require_ci), and they held the update's lock and the machine's memory for minutes at
+# every guard update. The runner of the install tests gives each test 120 s: a machine whose file scanning holds the
+# first touch of a new repository for 12 to 36 s timed them out under CI's 17 s on a head that was green on GitHub.
 require_ci = true
-verify = [["python3", ".tooling/runners/run_bats.py", "--limit", "120", "tests/scripts/install.bats"], ["bash", "scripts/doctor.sh"],
-          ["bash", "scripts/self-test.sh"]]
+verify = [["bash", "scripts/doctor.sh"], ["bash", "scripts/self-test.sh"]]
+verify_full = [["python3", ".tooling/runners/run_bats.py", "--limit", "120", "tests/scripts/install.bats"]]
 activate = ["bash", "scripts/bootstrap-machine.sh"]
 # The client's message and ticket checks are command lines in its configuration that call the guard's peers.py; the
 # client passes what it is not told to check, so a missing one goes unnoticed. The guard knows the right lines.
@@ -113,3 +116,6 @@ path = "manifest"
 branch = "main"
 auto_update = true
 require_ci = true
+# The memory guard (services.toml) imports the lock and the log rotation of update/; a restart of it lets go of every
+# bundle it stopped, so it is cheap.
+restart_on = ["src/agent_platform/memguard/", "src/agent_platform/update/lock.py", "src/agent_platform/update/log_rotation.py"]
