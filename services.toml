@@ -20,6 +20,17 @@ keep_alive = true
 # The operator's screens, terminals and messages go through it, so a heavy build must not put it behind.
 process_type = "Interactive"
 
+# A backend that is alive but stuck is not restarted by keep_alive. This job wakes every 30 s, asks /healthz once and
+# exits; after 120 s with no answer it restarts the backend (kickstart -k), or loads it again when launchd lost it.
+[[service]]
+label = "com.claudepwa.watchdog"
+tool = "claude-pwa-client"
+working_directory = "{root}/tools/claude-pwa-client"
+program = ["{env}/bin/python", "-m", "backend.watchdog", "--label", "com.claudepwa.backend", "--port", "8766"]
+logs = "{root}/state/claude-pwa-client/logs/watchdog"
+keep_alive = false
+interval = 30
+
 [[service]]
 label = "com.synforger.pptx-live-preview"
 tool = "pptx-agent-maker"
