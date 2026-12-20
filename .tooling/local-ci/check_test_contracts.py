@@ -11,7 +11,10 @@ so `**` matches any number of folders. A row of a table is
   <guarded thing> | <test file, or `- <why no test can try it>`> | <promise, one sentence>
 
 Blank lines and lines starting with `#` are comments in both files. A guarded thing that has a `/` and no space
-is a path, anything else the name of a door or a setting.
+is a path, anything else the name of a door or a setting. A `?` before a guarded path (the mark the tables an agent
+ships use, for a tool some machines or repositories do not hold) lets the path be missing: the row is still
+read, and its test file is still named, but a missing path is not a finding. A row whose test field is a `-`
+(the row says it is tried outside this repository) may also name a path that is not here.
 
 Findings (exit 1): a declared table that is not there, a line of another shape, a `-` without a reason, a row
 naming a test file or a guarded path that is not there, and a test file of an area on no row of its table.
@@ -33,6 +36,7 @@ from typing import NamedTuple
 
 AREAS_FILE = ".tooling/repo/test-areas.txt"
 FIELD_COUNT = 3
+OPTIONAL_MARK = "?"
 # A test field that says no test can try the promise, with the reason.
 NO_TEST = re.compile(r"^-\s+(?P<reason>\S.*)$")
 
@@ -114,8 +118,11 @@ def check_area(root: Path, area: Area) -> Report:
     rows = [Row(number, *fields) for number, fields in lines]
     for row in rows:
         where = f"{area.table}:{row.number}"
-        if "/" in row.guarded and not any(char.isspace() for char in row.guarded) and not (base / row.guarded).exists():
-            findings.append(f"{where}: the guarded path is not there: {row.guarded}")
+        is_optional = row.guarded.startswith(OPTIONAL_MARK)
+        guarded = row.guarded.removeprefix(OPTIONAL_MARK)
+        is_path = "/" in guarded and not any(char.isspace() for char in guarded)
+        if is_path and not is_optional and not row.test.startswith("-") and not (base / guarded).exists():
+            findings.append(f"{where}: the guarded path is not there: {guarded}")
         if row.test.startswith("-"):
             without = NO_TEST.match(row.test)
             if without:

@@ -152,14 +152,19 @@ def parse_declaration(text: str, source: str) -> tuple[Declaration, list[str]]:
     return declaration, findings
 
 
+ROOT_BASE = "."
+
+
 def is_under(path: str, base: str) -> bool:
-    """Whether the path is in the folder; `.` is the repository's root."""
+    """Whether the path is in the folder `base`, a folder of its own (the root `.` is not one)."""
     folder = posixpath.normpath(base)
-    return folder == "." or path == folder or path.startswith(folder + "/")
+    return folder != ROOT_BASE and (path == folder or path.startswith(folder + "/"))
 
 
 def areas_of_path(path: str, areas: tuple[AreaTests, ...], declaration: Declaration) -> list[AreaTests]:
-    """The areas a change of this path runs: those whose test globs, base folder or declared inputs it falls in."""
+    """The areas a change of this path runs: those whose test globs, base folder or declared inputs it falls in.
+    An area written from the root (`.`) has no folder of its own that the path could fall in, so the root holds
+    it by its test globs and inputs alone; otherwise one area written from the root would run on every change."""
     inputs = dict(declaration.inputs)
     return [area for area in areas
             if matches_any(path, area.globs) or is_under(path, area.base)
