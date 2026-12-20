@@ -20,7 +20,7 @@ DEFAULT_REMOTE = "origin"
 FETCH_TIMEOUT_SECONDS = 30
 # The commit a push event names as its `before` when the branch is new.
 ZERO_COMMIT = re.compile(r"^0+$")
-# The same shape of a line that `task pr:create` and ci.yml read with shell.
+# The same shape of a line that `task pr:create` reads with shell and the sync reads for ci.yml (ci_choices.py).
 BASE_BRANCH_LINE = re.compile(r"^base_branch:[ \t]*[\"']?([^\"'#\s]+)[\"']?[ \t]*(#.*)?$", re.MULTILINE)
 
 

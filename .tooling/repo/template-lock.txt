@@ -1,8 +1,8 @@
-# template: a6d2a14ccca9b51cf83c9f03e93b3ab7f7be6319
+# template: 914a529a98f7e0b8a994c4f794861ba76825d324
 100755 81d32c48701eb982a36a3a1971455454ef4fca49 .githooks/pre-commit
-100644 bc149dadeaa600cf463079fd2a4b882fa7c92f76 .github/workflows/README.md
-100644 66970f76ad81bdb1aeb1d90d3eca6ebb3af14911 .github/workflows/ci.yml
-100644 c738c9d8414e61b33af0894c7efc779235ca1197 .tooling/Taskfile.yml
+100644 3161141aa759d0d222905f37cd6819b1e9b5ceb2 .github/workflows/README.md
+100644 1b3dcd88fd612fa077adc9571d7be4c540fbc276 .github/workflows/ci.yml
+100644 7a35d740464f062715852b69a4c7081e6ee93f08 .tooling/Taskfile.yml
 100644 1d462a3b13dcd05d1b2b82124b9122dce91cccc9 .tooling/generate/gen_third_party_notices.py
 100755 868c315d3d7a31f4e3e9b1164b794af6d135b36e .tooling/github/post-init-github-settings.sh
 100755 381b4677f475b64ad07dee5761bc5d7b1e3d010f .tooling/github/setup-branch-protection.sh
@@ -20,7 +20,7 @@
 100644 69cbb51756730d9e276e8594190bc2c568e34b85 .tooling/local-ci/setup-lib.sh
 100755 04fdd5e7148362b1eff635a0e7f0189a2a49c4d3 .tooling/local-ci/version-bump.sh
 100644 374cd1687b7ce059bb29cf6a059c21c2b2f35ced .tooling/runners/bats_file.py
-100644 7225965b56dff60034503670da3098bc8ddb1b0f .tooling/runners/change_source.py
+100644 4556d5fcbb17365731d68d4e15d2046aee59bea5 .tooling/runners/change_source.py
 100644 262d91c9cdd492116c221138d1fffa4d29e70106 .tooling/runners/ci_seconds.py
 100644 9912970ee8ebbdc27514e40d1cdf604f8149c10e .tooling/runners/heavy_admission.py
 100644 db36b0bc379541906bfa5789c63a9e7e4bf70e50 .tooling/runners/heavy_claim.py
@@ -39,7 +39,8 @@
 100644 9267921bebd810fb1d721011cbc9f8b441b0d20e .tooling/runners/select_tests.py
 100644 381aeff0acafe95c17046f704ff2f288d763c631 .tooling/runners/shards.py
 100644 9f0ace301c12e3f4367c0b84b5ff5adb5cfea67d .tooling/runners/split_rules.py
-100644 90d9a7eb243dbcacede97f47ab3ea58d191db998 .tooling/template/check_drift.py
+100644 a32edfde970f3fd7e2e3c60f4eee3e622a3c5bfd .tooling/template/check_drift.py
+100644 c12336bc56fe16b411cf156e746eb86898109c15 .tooling/template/ci_choices.py
 100644 da38b6c865a8d7a4931426136e2210b826fdde02 .tooling/template/manifest.py
-100644 395307bee88a9f2110e4e86c21070bb74f9ae282 .tooling/template/paths.base.txt
-100644 33d34264eb399de0c685b0dd125a11415aaa0d88 .tooling/template/sync.py
+100644 697b1133b235ead2e946f98b1c68b74e40ef5a41 .tooling/template/paths.base.txt
+100644 aeff47c769a9fa1b6b199de7ac49712addca7779 .tooling/template/sync.py

@@ -10,6 +10,10 @@ In a clone of the template:
 
   python3 _core/.tooling/template/sync.py --into <repository>
 
+The one file that differs between repositories, .github/workflows/ci.yml, is written with the repository's
+choices (.tooling/repo/repo-choices.yaml; see ci_choices.py): its lock entry is the file as written, and a choice
+that is not accepted stops the sync. Run the sync again after changing the choices file.
+
 Nothing is written when a file the sync would replace or delete was changed in the repository: those files are
 named. A file on the lock counts as changed when it differs from both the lock and the template; a file that is
 not on the lock, when the template never had that version. TEMPLATE_OVERWRITE=1 replaces the named files.
@@ -33,7 +37,8 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 
-import manifest  # noqa: E402  (the folder of this script is on the path)
+import ci_choices  # noqa: E402  (the folder of this script is on the path)
+import manifest  # noqa: E402
 
 TEMPLATE_URL = "https://github.com/Synforger/personal-template.git"
 DEFAULT_BRANCH = "develop"
@@ -51,6 +56,8 @@ class Plan(NamedTuple):
     local_changes: list[str]
     kept_out: dict[str, str]
     entries: dict[str, manifest.Entry]
+    # The text to write in place of the template's file, for a file that takes the repository's choices.
+    written: dict[str, str]
 
 
 class Refusal(Exception):
@@ -91,6 +98,24 @@ def history_blobs(core: Path) -> dict[str, set[str]]:
     return blobs
 
 
+def hash_text(root: Path, text: str) -> str:
+    """The blob git would record for `text`."""
+    return subprocess.run(["git", "-C", str(root), "hash-object", "--stdin"], input=text.encode("utf-8"),
+                          check=True, capture_output=True).stdout.decode("utf-8").strip()
+
+
+def write_choices(core: Path, target: Path, entries: dict[str, manifest.Entry]) -> dict[str, str]:
+    """The template's ci.yml with the repository's choices written in, by path; none when it is not shipped."""
+    if ci_choices.CI_WORKFLOW not in entries:
+        return {}
+    workflow = (core / ci_choices.CI_WORKFLOW).read_bytes().decode("utf-8")
+    try:
+        text = ci_choices.write_choices(workflow, _read_optional(target / ci_choices.CHOICES_FILE))
+    except ci_choices.ChoicesError as error:
+        raise Refusal("\n".join(error.problems)) from error
+    return {ci_choices.CI_WORKFLOW: text}
+
+
 def refuse_unsafe_places(target: Path, paths: list[str]) -> None:
     """Refuse a path that is a folder here, or whose folder leads out of the repository through a link."""
     for path in paths:
@@ -112,6 +137,8 @@ def decide(core: Path, target: Path) -> Plan:
     absent = [path for path in shipped if path not in new]
     if absent:
         raise Refusal(f"the template lists files it does not have: {', '.join(absent)}")
+    written = write_choices(core, target, new)
+    new = {**new, **{path: manifest.Entry(new[path].mode, hash_text(core, text)) for path, text in written.items()}}
     # A file the repository now keeps, or the template now leaves to the repository, stops being the sync's.
     released = {*exclusions, *path_list.excluded, *path_list.add_if_missing}
     held = {path: entry for path, entry in lock.entries.items() if path not in released}
@@ -138,15 +165,16 @@ def decide(core: Path, target: Path) -> Plan:
                 remove=[path for path in sorted(held) if path not in new and path in here],
                 local_changes=local_changes,
                 kept_out={path: reason for path, reason in exclusions.items() if path in path_list.shipped},
-                entries=new)
+                entries=new,
+                written=written)
 
 
-def copy_file(source: Path, destination: Path) -> None:
-    """Write the template's file with its executable bit."""
+def copy_file(source: Path, destination: Path, text: str | None = None) -> None:
+    """Write the template's file, or `text` in its place, with the template's executable bit."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_symlink():
         destination.unlink()
-    destination.write_bytes(source.read_bytes())
+    destination.write_bytes(source.read_bytes() if text is None else text.encode("utf-8"))
     permissions = destination.stat().st_mode
     executable = manifest.work_tree_mode(source) == manifest.EXECUTABLE_MODE
     destination.chmod(permissions | 0o111 if executable else permissions & ~0o111)
@@ -155,7 +183,7 @@ def copy_file(source: Path, destination: Path) -> None:
 def apply(core: Path, target: Path, plan: Plan, commit: str | None) -> None:
     """Write, add and remove the plan's files, then the lock."""
     for path in plan.write + plan.add:
-        copy_file(core / path, target / path)
+        copy_file(core / path, target / path, plan.written.get(path))
     for path in plan.remove:
         (target / path).unlink()
         folder = (target / path).parent
