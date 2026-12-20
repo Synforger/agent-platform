@@ -40,3 +40,8 @@ to = "tools/personal-template/_core/.tooling/runners/heavy_run.py"
 name = "pptx-agent-maker"
 tool = "pptx-agent-maker"
 run = ["pptx-agent-maker"]
+
+[[command]]
+name = "deck"
+tool = "pptx-agent-maker"
+run = ["deck"]
