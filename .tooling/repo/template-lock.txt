@@ -1,4 +1,4 @@
-# template: 403d970ac2b0676c91b851dfc758b331f798e33b
+# template: a6d2a14ccca9b51cf83c9f03e93b3ab7f7be6319
 100755 81d32c48701eb982a36a3a1971455454ef4fca49 .githooks/pre-commit
 100644 bc149dadeaa600cf463079fd2a4b882fa7c92f76 .github/workflows/README.md
 100644 66970f76ad81bdb1aeb1d90d3eca6ebb3af14911 .github/workflows/ci.yml
@@ -8,7 +8,7 @@
 100755 381b4677f475b64ad07dee5761bc5d7b1e3d010f .tooling/github/setup-branch-protection.sh
 100755 6cb9e90939f53397ba53e7d9f9ccb0a7b74b46fe .tooling/local-ci/audit.sh
 100644 156e8e79a6b56cbe1664accc639deec8c9bebac0 .tooling/local-ci/audit_targets.py
-100644 86661aed9b098da489b08b739e7ee0ecf66865e3 .tooling/local-ci/check_test_contracts.py
+100644 31eb99d389041d9c77cb28d86dd56ba857824e3f .tooling/local-ci/check_test_contracts.py
 100755 25868c96e4b03e80cc1e9b382ffaf1721a7e4faa .tooling/local-ci/clean.sh
 100644 fca5a65922782a45a836d249662610631167a1cd .tooling/local-ci/commit_gate_checks.py
 100644 23834ab2459ff28d425f4bc1422e46a4c62188f5 .tooling/local-ci/docs-check-ignore.base.txt
@@ -35,7 +35,7 @@
 100644 b85860f30d61e67aa98c5da6b3a02309f1ac799e .tooling/runners/run_scripts.py
 100644 4a3c73243c7e82c9eb5be6b40cfab5c15fcf3541 .tooling/runners/run_selected.py
 100644 df5c94c2d5070e83f5681566ea4876fdec1cbe86 .tooling/runners/running_scripts.py
-100644 2303e20f9053186fef55ffb9bfa07e6696b5c706 .tooling/runners/select_rules.py
+100644 1575e7722e191cb73f83932c372ed73b3a84bccf .tooling/runners/select_rules.py
 100644 9267921bebd810fb1d721011cbc9f8b441b0d20e .tooling/runners/select_tests.py
 100644 381aeff0acafe95c17046f704ff2f288d763c631 .tooling/runners/shards.py
 100644 9f0ace301c12e3f4367c0b84b5ff5adb5cfea67d .tooling/runners/split_rules.py
