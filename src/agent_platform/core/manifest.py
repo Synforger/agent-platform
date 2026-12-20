@@ -175,7 +175,7 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),
         services=tuple(_service(entry, unknown) for entry in services),
-        outside_openings=tuple(_outside_opening(entry, unknown) for entry in _entries(
+        outside_openings=tuple(_outside_opening(entry) for entry in _entries(
             "tailscale", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")),
         load_line=_laid_over(_read(manifest_dir / "load-line.toml"),
                              _read(personal_dir / "load-line.toml") if personal_dir else {}),
@@ -197,19 +197,18 @@ def _collected(unknown: list[str]) -> tuple[str, ...]:
 
 def _service(entry: dict, unknown: list[str]) -> ServiceEntry:
     """One `[[service]]` table, with its `[[service.tailscale]]` tables, as a ServiceEntry."""
-    where = f"service {entry.get('label')}"
-    openings = tuple(TailscaleOpening(**_known(TailscaleOpening, opening, f"{where} tailscale", unknown))
-                     for opening in entry.get("tailscale", ()))
-    entry = _known(ServiceEntry, entry, where, unknown)
+    # An opening keeps refusing a key it does not know: one left out would change what is open to the outside.
+    openings = tuple(TailscaleOpening(**opening) for opening in entry.get("tailscale", ()))
+    entry = _known(ServiceEntry, entry, f"service {entry.get('label')}", unknown)
     return ServiceEntry(**{**entry, "program": tuple(entry["program"]),
                            "hold_restart": tuple(entry.get("hold_restart", ())), "tailscale": openings})
 
 
-def _outside_opening(entry: dict, unknown: list[str]) -> OutsideOpening:
-    """One top-level `[[tailscale]]` table as an OutsideOpening."""
-    opening = _known(TailscaleOpening, {key: value for key, value in entry.items() if key != "reason"},
-                     "tailscale", unknown)
-    return OutsideOpening(TailscaleOpening(**opening), entry.get("reason", ""))
+def _outside_opening(entry: dict) -> OutsideOpening:
+    """One top-level `[[tailscale]]` table as an OutsideOpening (a key it does not know is refused, as on a service's opening)."""
+    table = dict(entry)
+    reason = table.pop("reason", "")
+    return OutsideOpening(TailscaleOpening(**table), reason)
 
 
 def _check_opening(where: str, opening: TailscaleOpening) -> None:
