@@ -349,10 +349,12 @@ def _apply_declarations(manifest: Manifest, platform: Platform, record: dict,
         current = reload_manifest() if reload_manifest else manifest
     except (OSError, ValueError, KeyError, TypeError) as error:
         return [f"failed  services: the manifest files cannot be read: {error}"], 1
+    unknown = [f"note    manifest: keys this code does not know yet: {', '.join(current.unknown_keys)}; "
+               f"the next run reads them"] if current.unknown_keys else []
     lines, failures = service_reload.reload_services(current, platform, record["services"], launchctl=launchctl,
                                                      uv=uv, waits=_waits())
     placed, failed = entry_points.place_entry_points(current, platform, record["entry_points"])
-    return lines + placed, failures + failed
+    return unknown + lines + placed, failures + failed
 
 
 def _look_at(platform: Platform, run: _RepoRun) -> None:
