@@ -7,6 +7,8 @@ Red when:
   - a shipped file is on neither the lock nor the repository's exclusions
   - the lock is missing
   - an exclusion in `.tooling/repo/template-paths.txt` has no reason
+  - the ci.yml of the repository does not hold the values of its `.tooling/repo/repo-choices.yaml` (the choices
+    were changed and the sync not run again), or a value there is not one the sync accepts
   - a task of the template no longer runs under its name (an include's `excludes`, a dropped include),
     except the tasks a repository may replace
 
@@ -28,7 +30,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-import manifest  # noqa: E402  (the folder of this script is on the path)
+import ci_choices  # noqa: E402  (the folder of this script is on the path)
+import manifest  # noqa: E402
 
 COMMON_TASKFILE = ".tooling/Taskfile.yml"
 SELF = ".tooling/template/check_drift.py"
@@ -68,6 +71,27 @@ def check_declared(side: str, lock_text: str, list_text: str | None, exclusions_
     return compare(side, lock, current, path_list, exclusions)
 
 
+def check_choices(side: str, lock_text: str, exclusions_text: str | None, workflow: str | None,
+                  choices: str | None) -> list[str]:
+    """The finding of one side when its ci.yml, which the sync writes the repository's choices into, differs from
+    the ci.yml written again from the choices file of that side."""
+    try:
+        lock = manifest.parse_lock(lock_text)
+        exclusions = manifest.parse_repo_exclusions(exclusions_text or "")
+    except manifest.DeclarationError:
+        return []  # reported by check_declared
+    if workflow is None or ci_choices.CI_WORKFLOW not in lock.entries or ci_choices.CI_WORKFLOW in exclusions:
+        return []
+    try:
+        written = ci_choices.write_choices(workflow, choices)
+    except ci_choices.ChoicesError as error:
+        return [f"{problem} (in the {side})" for problem in error.problems]
+    if written != workflow:
+        fix = "run `task template:sync`" + (" and stage what it wrote" if side == "index" else "")
+        return [f"{ci_choices.CI_WORKFLOW}: does not hold the values of {ci_choices.CHOICES_FILE} in the {side}; {fix}"]
+    return []
+
+
 def read_optional(path: Path) -> str | None:
     """The text of a file, or None when there is none."""
     return path.read_text(encoding="utf-8") if path.is_file() else None
@@ -84,8 +108,11 @@ def check_work_tree(root: Path) -> list[str]:
         paths = set(manifest.parse_lock(lock_text).entries)
     except manifest.DeclarationError as error:
         return error.problems
-    return check_declared("work tree", lock_text, list_text, exclusions_text,
-                          manifest.work_tree_entries(root, sorted(paths)))
+    declared = check_declared("work tree", lock_text, list_text, exclusions_text,
+                              manifest.work_tree_entries(root, sorted(paths)))
+    written = check_choices("work tree", lock_text, exclusions_text, read_optional(root / ci_choices.CI_WORKFLOW),
+                            read_optional(root / ci_choices.CHOICES_FILE))
+    return declared + written
 
 
 def check_index(root: Path) -> list[str]:
@@ -102,7 +129,11 @@ def check_index(root: Path) -> list[str]:
         if committed or SELF in entries:
             return [f"{manifest.LOCK}: not in the index, so the commit would hold the template without its lock"]
         return []
-    return check_declared("index", lock_text, staged(manifest.PATH_LIST), staged(manifest.REPO_EXCLUSIONS), entries)
+    exclusions_text = staged(manifest.REPO_EXCLUSIONS)
+    declared = check_declared("index", lock_text, staged(manifest.PATH_LIST), exclusions_text, entries)
+    written = check_choices("index", lock_text, exclusions_text, staged(ci_choices.CI_WORKFLOW),
+                            staged(ci_choices.CHOICES_FILE))
+    return declared + written
 
 
 def list_tasks(root: Path, taskfile: Path | None = None) -> dict[str, Path]:
