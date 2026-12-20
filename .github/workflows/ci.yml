@@ -50,6 +50,16 @@ jobs:
       fail-fast: false
       matrix:
         shard: [""]   # choice: ci_shards
+    # The job's environment, not one step's, so that every step reads the same selection: the setup action of a
+    # repository may skip what no selected check needs without a copy of these expressions.
+    env:
+      # After a push to the base branch the tests the push's changes need run, from the commit before the push, or with
+      # `ci_push_select: all` every test; for a pull request the tests a change needs. A run started by hand or
+      # on a schedule has no change to select by, so it runs every test.
+      TEST_SELECT: ${{ ((github.event_name == 'push' && 'diff' == 'all') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'all' || '' }}   # choice: ci_push_select
+      TEST_BASE: ${{ github.event_name == 'push' && 'diff' == 'diff' && github.event.before || '' }}   # choice: ci_push_select
+      # The k-th of N shards of the selected tests; empty with one job, which runs them all.
+      TEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -88,12 +98,4 @@ jobs:
       - name: Check the template's files
         run: python3 .tooling/template/check_drift.py
       - name: Run the local gate suite
-        env:
-          # After a push to the base branch the tests the push's changes need run, from the commit before the push, or with
-          # `ci_push_select: all` every test; for a pull request the tests a change needs. A run started by hand or
-          # on a schedule has no change to select by, so it runs every test.
-          TEST_SELECT: ${{ ((github.event_name == 'push' && 'diff' == 'all') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'all' || '' }}   # choice: ci_push_select
-          TEST_BASE: ${{ github.event_name == 'push' && 'diff' == 'diff' && github.event.before || '' }}   # choice: ci_push_select
-          # The k-th of N shards of the selected tests; empty with one job, which runs them all.
-          TEST_SHARD: ${{ matrix.shard }}
         run: task ci
