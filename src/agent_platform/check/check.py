@@ -28,6 +28,7 @@ TOOL_CHECK_OUTPUT_TAIL = 300
 def check_build(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl") -> list[str]:
     """Every problem found, one line each (an empty list means the build is whole)."""
     problems = []
+    problems += _unknown_keys(manifest)
     problems += _folders(manifest, platform)
     problems += _repos(manifest, platform)
     problems += _envs(manifest, platform)
@@ -80,6 +81,11 @@ def drift_lines(manifest: Manifest, platform: Platform) -> list[str]:
         lines.append(f"template drift: {repo.path} from {repo.template}: "
                      f"{count.missing} missing, {count.differ} differ, {count.same} same")
     return lines
+
+
+def _unknown_keys(manifest: Manifest) -> list[str]:
+    """A key the manifest files set that this code has no field for: a misspelt key, or a newer manifest than this code."""
+    return [f"manifest key this code does not know: {key}" for key in manifest.unknown_keys]
 
 
 def _folders(manifest: Manifest, platform: Platform) -> list[str]:

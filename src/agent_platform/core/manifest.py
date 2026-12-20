@@ -3,7 +3,7 @@
 Called by the command entry (__main__.py) and by the tests; nothing here writes.
 """
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 # The two ways Tailscale opens a port: to the tailnet only, or to the whole internet as well.
@@ -142,6 +142,9 @@ class Manifest:
     # load-line.toml with the machine's own laid over it key by key, as read: the tools read the files
     # themselves, and `platform check` says what is wrong with the shape.
     load_line: dict[str, dict] = field(default_factory=dict)
+    # Keys the files set that this code's entries have no field for, as "repo <name>: <key>": they were left out of the
+    # entries. A newer manifest read by older code lands here; `platform check` names them, `platform update` goes on.
+    unknown_keys: tuple[str, ...] = field(default_factory=tuple)
 
 
 def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
@@ -161,34 +164,51 @@ def load(manifest_dir: Path, personal_dir: Path | None = None) -> Manifest:
     replaced = {entry["replaces"] for entry in personal_services if entry.get("replaces")}
     services = _merged([entry for entry in _entries("service", manifest_dir / "services.toml")
                         if entry["label"] not in replaced], personal_services, key="label")
+    unknown: list[str] = []
     return Manifest(
         folders=tuple(layout["folders"]),
         roles=tuple(layout["roles"]),
         envs=layout["envs"],
-        repos=tuple(_repo(entry) for entry in repos),
-        links=tuple(LinkEntry(**entry) for entry in layout.get("link", [])),
+        repos=tuple(_repo(entry, unknown) for entry in repos),
+        links=tuple(LinkEntry(**_known(LinkEntry, entry, f"link {entry.get('at')}", unknown))
+                    for entry in layout.get("link", [])),
         commands=tuple(CommandEntry(name=entry["name"], tool=entry["tool"], run=tuple(entry["run"]))
                        for entry in layout.get("command", [])),
-        services=tuple(_service(entry) for entry in services),
+        services=tuple(_service(entry, unknown) for entry in services),
         outside_openings=tuple(_outside_opening(entry) for entry in _entries(
             "tailscale", manifest_dir / "services.toml", personal_dir and personal_dir / "services.toml")),
         load_line=_laid_over(_read(manifest_dir / "load-line.toml"),
                              _read(personal_dir / "load-line.toml") if personal_dir else {}),
+        unknown_keys=_collected(unknown),
     )
 
 
-def _service(entry: dict) -> ServiceEntry:
+def _known(kind: type, entry: dict, where: str, unknown: list[str]) -> dict:
+    """The keys of `entry` that `kind` has a field for; each other key is added to `unknown` as "<where>: <key>"."""
+    names = {each.name for each in fields(kind)}
+    unknown += [f"{where}: {key}" for key in entry if key not in names]
+    return {key: value for key, value in entry.items() if key in names}
+
+
+def _collected(unknown: list[str]) -> tuple[str, ...]:
+    """The unknown keys in the order found, each once (a key of a repository both files set is found twice)."""
+    return tuple(dict.fromkeys(unknown))
+
+
+def _service(entry: dict, unknown: list[str]) -> ServiceEntry:
     """One `[[service]]` table, with its `[[service.tailscale]]` tables, as a ServiceEntry."""
+    # An opening keeps refusing a key it does not know: one left out would change what is open to the outside.
     openings = tuple(TailscaleOpening(**opening) for opening in entry.get("tailscale", ()))
+    entry = _known(ServiceEntry, entry, f"service {entry.get('label')}", unknown)
     return ServiceEntry(**{**entry, "program": tuple(entry["program"]),
                            "hold_restart": tuple(entry.get("hold_restart", ())), "tailscale": openings})
 
 
 def _outside_opening(entry: dict) -> OutsideOpening:
-    """One top-level `[[tailscale]]` table as an OutsideOpening."""
-    fields = dict(entry)
-    reason = fields.pop("reason", "")
-    return OutsideOpening(TailscaleOpening(**fields), reason)
+    """One top-level `[[tailscale]]` table as an OutsideOpening (a key it does not know is refused, as on a service's opening)."""
+    table = dict(entry)
+    reason = table.pop("reason", "")
+    return OutsideOpening(TailscaleOpening(**table), reason)
 
 
 def _check_opening(where: str, opening: TailscaleOpening) -> None:
@@ -203,14 +223,14 @@ def _check_opening(where: str, opening: TailscaleOpening) -> None:
         raise ValueError(f"{where} target is empty")
 
 
-def _repo(entry: dict) -> RepoEntry:
+def _repo(entry: dict, unknown: list[str]) -> RepoEntry:
     """One `[[repo]]` table as a RepoEntry; a `freeze` without a reason is refused."""
     if "freeze" in entry and not str(entry["freeze"]).strip():
         raise ValueError(f"repo {entry['name']}: freeze needs a reason, so that `platform check` can say why it stands still")
     lists = {key: tuple(entry.get(key, ())) for key in ("prepare", "extras", "restart_on", "restart_ignore",
                                                          "hold_restart", "activate", "check")}
     verified = {key: tuple(tuple(command) for command in entry.get(key, ())) for key in ("verify", "verify_full")}
-    return RepoEntry(**{**entry, **lists, **verified})
+    return RepoEntry(**{**_known(RepoEntry, entry, f"repo {entry['name']}", unknown), **lists, **verified})
 
 
 def _merged(product: list[dict], personal: list[dict], *, key: str = "name") -> list[dict]:
