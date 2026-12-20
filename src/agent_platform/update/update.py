@@ -14,7 +14,8 @@ agent's machine-state checks are started in a process of their own, which the ru
 took a new commit this run or the agent's output is an hour old (resident_checks.py). A repository can
 also ask for more before a new head is taken: GitHub's Actions green on it (`require_ci`), commands that pass in a fresh checkout of it (`verify`),
 and an `activate` command after the move that puts the checkout back if it fails; a machine can stand a repository
-still with `freeze`. What was held back, and why, is in the record.
+still with `freeze`. What was held back, and why, is in the record. Whoever kicks the update while a run may be going on
+first makes the rerun mark, and a run that finds it newer than its own start goes through everything once more.
 """
 import os
 import shutil
@@ -34,7 +35,7 @@ from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.update import (entry_points, lock as update_lock, log_rotation, record as update_record,
                                    resident_checks, service_reload, timing_log)
-from agent_platform.update._internal import busy, ci_state, command_cost, fetch_errors, gate, order, steps
+from agent_platform.update._internal import busy, ci_state, command_cost, fetch_errors, gate, order, rerun_mark, steps
 from agent_platform.update._internal.command_cost import CommandCost
 from agent_platform.update._internal.timeline import Timeline
 from agent_platform.update.record import FETCH_FAILURES_ALLOWED
@@ -102,36 +103,56 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
     given is used. A list given as `seconds` is filled with the seconds the stage of each returned line took (see
     `with_seconds`).
+
+    A run does one more pass under the same lock when the rerun mark (rerun_mark.py) was made or touched after the run
+    began, and that is the last: the mark is not looked at again. Each pass adds its own line to the timing log.
     """
-    timeline = Timeline()
+    first = Timeline()
+    again: Timeline | None = None
     try:
         with ExitStack() as held:
-            with timeline.measure(None, STAGE_LOCK):
+            with first.measure(None, STAGE_LOCK):
                 held.enter_context(update_lock.hold(platform))
-            record = update_record.load(platform)
-            uv = shutil.which("uv") or "uv"
-            applied_before = _applied_heads(record["repos"])
-            try:
-                failures = _update_repos(manifest, platform, record["repos"], timeline, launchctl=launchctl, uv=uv,
-                                         gh=gh)
-                with timeline.measure(None, STAGE_RELOAD):
-                    more, failed = _apply_declarations(manifest, platform, record, reload_manifest,
-                                                       launchctl=launchctl, uv=uv)
-                timeline.add(more)
-            finally:
-                update_record.save(platform, record)
-            failures += resident_checks.run_due(platform, timeline,
-                                                pulled=_has_moved(applied_before, record["repos"]))
-            with timeline.measure(None, STAGE_ROTATE):
-                rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
-            timeline.add(rotated)
-            failures += failed + rotate_failed + _write_timing(platform, timeline)
+            started_s = time.time()
+            failures = _run(manifest, platform, first, launchctl=launchctl, gh=gh, reload_manifest=reload_manifest)
+            requested_s = rerun_mark.requested_since(platform, started_s)
+            if requested_s is not None:
+                # Asked during the run, so its fetch may have been before the change: once more under the same lock,
+                # and no more after that, so that a caller asking again cannot keep it going.
+                again = Timeline()
+                asked_at = datetime.fromtimestamp(requested_s).astimezone().isoformat(timespec="seconds")
+                again.add([f"rerun   requested at {asked_at} during the run"])
+                failures += _run(manifest, platform, again, launchctl=launchctl, gh=gh,
+                                 reload_manifest=reload_manifest)
     except update_lock.UpdateRunningError:
-        timeline.add(["skip    another update is running"])
+        first.add(["skip    another update is running"])
         failures = 0
+    runs = [first] if again is None else [first, again]
     if seconds is not None:
-        seconds[:] = timeline.seconds
-    return timeline.lines, failures
+        seconds[:] = [each for run in runs for each in run.seconds]
+    return [line for run in runs for line in run.lines], failures
+
+
+def _run(manifest: Manifest, platform: Platform, timeline: Timeline, *, launchctl: str, gh: str,
+         reload_manifest: Callable[[], Manifest] | None) -> int:
+    """One pass of the update under the lock the caller holds: the repositories, the declarations, the agents' checks and
+    the log rotation, with its lines and its one line of the timing log; return the failures."""
+    record = update_record.load(platform)
+    uv = shutil.which("uv") or "uv"
+    applied_before = _applied_heads(record["repos"])
+    try:
+        failures = _update_repos(manifest, platform, record["repos"], timeline, launchctl=launchctl, uv=uv, gh=gh)
+        with timeline.measure(None, STAGE_RELOAD):
+            more, failed = _apply_declarations(manifest, platform, record, reload_manifest,
+                                               launchctl=launchctl, uv=uv)
+        timeline.add(more)
+    finally:
+        update_record.save(platform, record)
+    failures += resident_checks.run_due(platform, timeline, pulled=_has_moved(applied_before, record["repos"]))
+    with timeline.measure(None, STAGE_ROTATE):
+        rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
+    timeline.add(rotated)
+    return failures + failed + rotate_failed + _write_timing(platform, timeline)
 
 
 def _applied_heads(repos: dict[str, dict]) -> dict[str, str]:
