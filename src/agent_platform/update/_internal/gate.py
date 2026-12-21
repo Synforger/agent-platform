@@ -44,7 +44,7 @@ def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
 
     The commit's own runs decide when they have finished. While they are still running, or when there are none yet
     but its workflows run on a push, the answer is `success` if the commit is the one a pull request made with the
-    same tree as that pull request's head, or with every check run on the head begun after the develop commit the
+    same tree as that pull request's head, or with every check run on the head created after the develop commit the
     merge was made on, and every check run on the head is green: the merge changed nothing the pull request did not
     already test, so the commit does not wait for the same checks again. A run of the commit
     that already failed is never overridden. Otherwise such a commit is `pending`, since a pull request's run may
@@ -93,8 +93,8 @@ def _green_on_same_tree(gh: str, name: str, commit: str) -> str | None:
     """Why `commit` needs no run of its own, or None when it does.
 
     It needs none when it was made by a pull request whose head has every check run finished green, and the merge
-    changed nothing those runs did not test: either the commit has the same tree as the head, or the runs began after
-    the develop commit the merge was made on (its first parent) came to be (`_ran_after_parent`). Any question GitHub
+    changed nothing those runs did not test: either the commit has the same tree as the head, or the runs' suites were
+    created after the develop commit the merge was made on (its first parent) came to be (`_suites_after_parent`). Any question GitHub
     cannot answer counts as None, so the caller keeps waiting.
     """
     pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
@@ -112,7 +112,7 @@ def _green_on_same_tree(gh: str, name: str, commit: str) -> str | None:
         return f"the tree of PR #{made_it['number']}, green on its head {head[:7]}"
     parent = _first_parent_of(made)
     parent_commit = None if parent is None else _commit_of(gh, name, parent)
-    if parent_commit is not None and _ran_after_parent(payload, parent_commit):
+    if parent_commit is not None and _suites_after_parent(gh, name, payload, parent_commit):
         return f"PR #{made_it['number']} green on its head {head[:7]}, run after develop's last move {parent[:7]}"
     return None
 
@@ -125,18 +125,26 @@ def _first_parent_of(commit: dict | None) -> str | None:
     return parents[0].get("sha") or None
 
 
-def _ran_after_parent(check_runs: dict, parent: dict) -> bool:
-    """Whether every check run (a skipped one left out) began after `parent` was committed.
+def _suites_after_parent(gh: str, name: str, check_runs: dict, parent: dict) -> bool:
+    """Whether every check suite of the check runs (a skipped run left out) was created after `parent` was committed.
 
-    A pull request's runs are on the merge of its head with develop as it was when they began. Develop moves only by a
-    merge, and GitHub stamps the committer time of the commit it makes then. So when the earliest run began after the
-    commit the merge was made on, develop did not move under those runs, and what they tested is what the merge made.
-    A time that is missing or unreadable, or no run to look at, counts as False.
+    A pull request's runs are on the merge of its head with develop as it was when the event that made their suite
+    came. Develop moves only by a merge, and GitHub stamps the committer time of the commit it makes then. So when the
+    earliest suite was created after the commit the merge was made on, develop did not move under those runs, and what
+    they tested is what the merge made. The suite's time is used, not the run's: a re-run starts a new run on the
+    merge of the first event, but its suite keeps the time of that event. A time that is missing or unreadable, a suite
+    GitHub does not answer for, or no run to look at, counts as False.
     """
     parent_at = _time_of((parent.get("committer") or {}).get("date"))
-    started = [_time_of(run.get("started_at")) for run in check_runs.get("check_runs") or []
-               if run.get("conclusion") != "skipped"]
-    return parent_at is not None and bool(started) and None not in started and min(started) > parent_at
+    suites = {(run.get("check_suite") or {}).get("id") for run in check_runs.get("check_runs") or []
+              if run.get("conclusion") != "skipped"}
+    if parent_at is None or not suites or None in suites:
+        return False
+    created = []
+    for suite in sorted(suites):
+        payload, error = _gh_json(gh, f"repos/{name}/check-suites/{suite}")
+        created.append(None if error or not isinstance(payload, dict) else _time_of(payload.get("created_at")))
+    return None not in created and min(created) > parent_at
 
 
 def _time_of(stamp: object) -> datetime | None:
