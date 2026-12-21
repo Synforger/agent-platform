@@ -1,6 +1,7 @@
 """The timing log of `platform update`: a line a run in state/platform/logs/update-timing.jsonl with the seconds of each
 stage of each repository, whether the run did something or not, and that the log `update.out` is left as it was."""
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -133,3 +134,27 @@ def test_the_verify_stage_of_a_line_carries_the_cost_of_its_commands(made: Made)
     assert verify["max_rss_mb"] > 0 and verify["user_s"] >= 0 and verify["sys_s"] >= 0
     other = [each for each in line["stages"] if each["stage"] != "verify"]
     assert all("max_rss_mb" not in each for each in other)
+
+
+def test_a_run_given_the_front_seconds_writes_them_in_its_line_and_a_run_not_given_them_writes_none(made: Made) -> None:
+    front = timing_log.FrontTime(process_s=timing_log.seconds_since_process_start(time.time()), import_s=0.25, load_s=0.5)
+    made.run()
+    update.update(made.manifest, made.platform, launchctl=str(made.launchctl), gh=str(made.gh), front=front)
+    without, with_front = timing_lines(made)
+    assert "front" not in without
+    assert set(with_front["front"]) == {"process_s", "import_s", "load_s"}
+    assert with_front["front"]["import_s"] == 0.25 and with_front["front"]["load_s"] == 0.5
+    assert all(isinstance(value, (int, float)) and value >= 0 for value in with_front["front"].values())
+
+
+def test_the_seconds_since_the_process_started_are_a_number_that_is_not_negative_and_not_a_guess_when_ps_is_gone(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    assert 0 <= timing_log.seconds_since_process_start(time.time()) < 3600
+    monkeypatch.setattr(timing_log, "PS", "/nonexistent/ps")
+    assert timing_log.seconds_since_process_start(time.time()) is None
+
+
+def test_a_front_whose_process_start_cannot_be_read_is_written_as_null_not_as_zero(made: Made) -> None:
+    front = timing_log.FrontTime(process_s=None, import_s=0.1, load_s=0.2)
+    update.update(made.manifest, made.platform, launchctl=str(made.launchctl), gh=str(made.gh), front=front)
+    assert timing_lines(made)[0]["front"] == {"process_s": None, "import_s": 0.1, "load_s": 0.2}
