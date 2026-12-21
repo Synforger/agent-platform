@@ -14,7 +14,9 @@ selection's line, then one line for each changed path:
 For a selection of some tests it then runs the command of `.tooling/repo/test-run-command` (one line; for bats
 repositories `python3 .tooling/runners/run_bats.py --limit <seconds> --selection -`) with the selection, in the form
 select_tests.py prints it, on its standard input, behind heavy_run.py (label `test:changed` or `--label`), so the run
-waits for room in the machine's memory. `--dry-run` stops after the lines of reasons.
+waits for room in the machine's memory. `--dry-run` stops after the lines of reasons. When the command is the bats
+runner and no selected test is a `.bats` file (the shipped line in a repository whose tests are pytest or plain
+scripts), it stops before the run and says to write the repository's own command there.
 
 The tests of a part of the repository are this command's whole range. A change that selects every test (a shared
 fixture, a path nothing declares, a base branch that cannot be read) is not run here: the full run is the
@@ -43,6 +45,11 @@ DEFAULT_LABEL = "test:changed"
 LOCAL = "local"
 EXIT_USAGE = 2
 EXIT_EVERYTHING = 3
+BATS_RUNNER = "run_bats.py"
+BATS_SUFFIX = ".bats"
+# A command for tests that are not bats, said when the bats runner meets them: it keeps the selection's lines that
+# are test files and hands them to pytest.
+OWN_COMMAND_EXAMPLE = """sh -c 'grep -E "\\.py$" | xargs python3 -m pytest -q'"""
 
 
 def read_run_command(root: Path) -> tuple[list[str], str | None]:
@@ -55,6 +62,15 @@ def read_run_command(root: Path) -> tuple[list[str], str | None]:
     except ValueError as error:
         return [], f"{RUN_COMMAND_FILE}: {error}"
     return (words, None) if words else ([], f"{RUN_COMMAND_FILE}: empty")
+
+
+def bats_runner_without_bats(command: list[str], files: tuple[str, ...]) -> str | None:
+    """What is wrong when the command is the bats runner and none of the selected tests is a bats file."""
+    if not any(Path(word).name == BATS_RUNNER for word in command) or any(f.endswith(BATS_SUFFIX) for f in files):
+        return None
+    return (f"{RUN_COMMAND_FILE}: runs the bats runner, but none of the {len(files)} selected tests is a "
+            f"{BATS_SUFFIX} file (first: {files[0]}). Write this repository's own command there: it gets the "
+            f"selection on its standard input, one test file on a line; for pytest, for example: {OWN_COMMAND_EXAMPLE}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     if selection.kind == select_rules.KIND_NONE or arguments.dry_run:
         return 0
     command, problem = read_run_command(root)
+    problem = problem or bats_runner_without_bats(command, selection.files)
     if problem:
         print(problem, file=sys.stderr)
         return EXIT_USAGE
