@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Entry point of the `platform` command: put this repo's src/ on the path and run the CLI."""
-import sys
-from pathlib import Path
+import time
+
+ENTERED_S = time.time()
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+IMPORTING_FROM = time.monotonic()
 from agent_platform.__main__ import main  # noqa: E402
 
-sys.exit(main())
+sys.exit(main(entered_s=ENTERED_S, import_s=time.monotonic() - IMPORTING_FROM))

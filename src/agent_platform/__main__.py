@@ -15,7 +15,7 @@ from agent_platform.build import build as build_step
 from agent_platform.check import check as check_step
 from agent_platform.cutover import cutover as cutover_step
 from agent_platform.memguard import MemoryGuard
-from agent_platform.update import update as update_step
+from agent_platform.update import timing_log, update as update_step
 from agent_platform.records import sharing as sharing_step
 from agent_platform.core.manifest import Manifest, load
 from agent_platform.core.platform import Platform
@@ -25,8 +25,9 @@ DEFAULT_ROOT = "~/agent-platform"
 PERSONAL_DIR = "config/platform"
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run one subcommand and return its exit status."""
+def main(argv: list[str] | None = None, *, entered_s: float | None = None, import_s: float | None = None) -> int:
+    """Run one subcommand and return its exit status. bin/platform gives `entered_s` (its first line's `time.time()`)
+    and `import_s` (the seconds its import of this module took), which `update` writes in the timing log as `front`."""
     parser = argparse.ArgumentParser(prog="platform", description="Build and check an agent platform.")
     parser.add_argument("--root", help=f"platform root (default: $AGENT_PLATFORM_ROOT or {DEFAULT_ROOT})")
     parser.add_argument("--home", help="the home whose entry points lead into the platform (default: ~)")
@@ -55,8 +56,10 @@ def main(argv: list[str] | None = None) -> int:
 
     home = Path(args.home).expanduser() if args.home else Path.home()
     root = Path(args.root or os.environ.get("AGENT_PLATFORM_ROOT") or DEFAULT_ROOT.replace("~", str(home))).expanduser()
+    loading_from = time.monotonic()
     platform = Platform(root=root.resolve(), home=home.resolve())
     manifest = load(Path(args.manifest).expanduser() if args.manifest else MANIFEST_DIR, platform.root / PERSONAL_DIR)
+    load_s = time.monotonic() - loading_from
 
     if args.command == "build":
         try:
@@ -87,12 +90,14 @@ def main(argv: list[str] | None = None) -> int:
         return _records(args.direction, args.plan, manifest, platform, launchctl)
     if args.command in ("update", "reload"):
         if args.command == "update":
+            front = None if entered_s is None or import_s is None else timing_log.FrontTime(
+                process_s=timing_log.seconds_since_process_start(entered_s), import_s=import_s, load_s=load_s)
             started = time.monotonic()
             seconds: list[float] = []
             lines, failures = update_step.update(
                 manifest, platform, launchctl=launchctl, gh=os.environ.get("PLATFORM_GH", "gh"),
                 reload_manifest=lambda: load(Path(args.manifest).expanduser() if args.manifest else MANIFEST_DIR,
-                                             platform.root / PERSONAL_DIR), seconds=seconds)
+                                             platform.root / PERSONAL_DIR), seconds=seconds, front=front)
             lines = update_step.with_seconds(lines, seconds, time.monotonic() - started)
         else:
             lines, failures = update_step.reload_services(args.labels, manifest, platform, launchctl=launchctl)

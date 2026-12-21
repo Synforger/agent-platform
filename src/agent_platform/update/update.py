@@ -94,7 +94,7 @@ class FetchError(UpdateError):
 
 def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchctl", gh: str = "gh",
            reload_manifest: Callable[[], Manifest] | None = None,
-           seconds: list[float] | None = None) -> tuple[list[str], int]:
+           seconds: list[float] | None = None, front: timing_log.FrontTime | None = None) -> tuple[list[str], int]:
     """Update every repository marked `auto_update`, install the services newly declared and reload those whose plist
     changed, then cut the services' logs that grew too large; return the lines and the failures.
 
@@ -102,7 +102,7 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
     the lock adds one line to the timing log (timing_log.py), with the seconds of each stage, a line or not. `reload_manifest` reads
     the manifest files again, since a repository this run pulled may be the manifest's own; without it the manifest
     given is used. A list given as `seconds` is filled with the seconds the stage of each returned line took (see
-    `with_seconds`).
+    `with_seconds`). `front` is what came before the run (timing_log.py); it goes into the first pass's line only.
 
     A run does one more pass under the same lock when the rerun mark (rerun_mark.py) was made or touched after the run
     began, and that is the last: the mark is not looked at again. Each pass adds its own line to the timing log.
@@ -114,7 +114,8 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
             with first.measure(None, STAGE_LOCK):
                 held.enter_context(update_lock.hold(platform))
             started_s = time.time()
-            failures = _run(manifest, platform, first, launchctl=launchctl, gh=gh, reload_manifest=reload_manifest)
+            failures = _run(manifest, platform, first, launchctl=launchctl, gh=gh, reload_manifest=reload_manifest,
+                            front=front)
             requested_s = rerun_mark.requested_since(platform, started_s)
             if requested_s is not None:
                 # Asked during the run, so its fetch may have been before the change: once more under the same lock,
@@ -134,7 +135,7 @@ def update(manifest: Manifest, platform: Platform, *, launchctl: str = "launchct
 
 
 def _run(manifest: Manifest, platform: Platform, timeline: Timeline, *, launchctl: str, gh: str,
-         reload_manifest: Callable[[], Manifest] | None) -> int:
+         reload_manifest: Callable[[], Manifest] | None, front: timing_log.FrontTime | None = None) -> int:
     """One pass of the update under the lock the caller holds: the repositories, the declarations, the agents' checks and
     the log rotation, with its lines and its one line of the timing log; return the failures."""
     record = update_record.load(platform)
@@ -152,7 +153,7 @@ def _run(manifest: Manifest, platform: Platform, timeline: Timeline, *, launchct
     with timeline.measure(None, STAGE_ROTATE):
         rotated, rotate_failed = log_rotation.rotate_logs(manifest, platform)
     timeline.add(rotated)
-    return failures + failed + rotate_failed + _write_timing(platform, timeline)
+    return failures + failed + rotate_failed + _write_timing(platform, timeline, front)
 
 
 def _applied_heads(repos: dict[str, dict]) -> dict[str, str]:
@@ -166,11 +167,11 @@ def _has_moved(before: dict[str, str], repos: dict[str, dict]) -> bool:
     return any(repos.get(name, {}).get("applied") != commit for name, commit in before.items())
 
 
-def _write_timing(platform: Platform, timeline: Timeline) -> int:
+def _write_timing(platform: Platform, timeline: Timeline, front: timing_log.FrontTime | None) -> int:
     """Add this run's line to the timing log; a file that cannot be written is a line and a failure, not a stop."""
     try:
         timing_log.append(platform, at=datetime.now().astimezone().isoformat(timespec="seconds"),
-                          total_s=timeline.elapsed_s(), stage_times=timeline.stage_times)
+                          total_s=timeline.elapsed_s(), stage_times=timeline.stage_times, front=front)
     except OSError as error:
         timeline.add([f"failed  {timing_log.TIMING_FILE}: not written: {error}"])
         return 1
