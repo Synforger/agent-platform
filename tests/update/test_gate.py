@@ -232,6 +232,62 @@ def test_a_merge_commit_is_not_green_on_a_tree_github_does_not_answer_for(made: 
     assert _ci_of(made, merged)[0] == ci_state.PENDING
 
 
+PARENT_AT = "2026-12-20T18:51:56Z"
+AFTER_PARENT = "2026-12-20T18:52:08Z"
+BEFORE_PARENT = "2026-12-20T18:51:30Z"
+AFTER_PARENT_REASON = "PR #176 green on its head a8f9815, run after develop's last move"  # + the parent's 7 letters
+
+
+def test_a_merge_commit_whose_tree_differs_is_green_when_the_runs_began_after_the_commit_it_was_made_on(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, same_tree=False, own=(RUNNING,), parent_at=PARENT_AT, started=AFTER_PARENT)
+    assert _ci_of(made, merged) == (ci_state.GREEN, f"{AFTER_PARENT_REASON} {merged[:7]}")
+    lines, failures = made.run()
+    assert failures == 0 and lines[0].startswith("pulled") and made.head(made.checkout) == merged
+
+
+def test_a_skipped_run_that_began_early_does_not_hold_back_a_merge_commit_the_runs_began_after(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, ("gates", "completed", "skipped", BEFORE_PARENT), same_tree=False,
+                    own=(RUNNING,), parent_at=PARENT_AT, started=AFTER_PARENT)
+    assert _ci_of(made, merged)[0] == ci_state.GREEN
+
+
+def test_a_merge_commit_waits_when_the_earliest_run_began_before_the_commit_it_was_made_on(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, ("lint", "completed", "success", BEFORE_PARENT), same_tree=False,
+                    own=(RUNNING,), parent_at=PARENT_AT, started=AFTER_PARENT)
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+
+
+@pytest.mark.parametrize("what", ["parent unanswered", "parent without a time", "run without a start", "no parent"])
+def test_a_merge_commit_waits_when_a_time_it_would_be_judged_by_is_missing(made: Made, what: str) -> None:
+    merged = _merged_on_push_repo(made)
+    started = None if what == "run without a start" else AFTER_PARENT
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, same_tree=False, own=(RUNNING,),
+                    parent_at=None if what == "no parent" else PARENT_AT, started=started)
+    parent_file = made.ci_answer.parent / f"tree-{merged}-parent.json"
+    if what == "parent unanswered":
+        parent_file.unlink()
+    if what == "parent without a time":
+        parent_file.write_text(json.dumps({"committer": {"date": "yesterday"}}))
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+
+
+@pytest.mark.parametrize("head_runs", [(RED,), (RUNNING,), (GREEN, ("lint", "completed", "failure"))])
+def test_a_run_after_the_parent_does_not_make_a_merge_commit_green_when_a_check_is_not_green(made: Made, head_runs) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", *head_runs, same_tree=False, own=(RUNNING,), parent_at=PARENT_AT,
+                    started=AFTER_PARENT)
+    assert _ci_of(made, merged)[0] == ci_state.PENDING
+
+
+def test_a_merge_commit_whose_own_run_failed_stays_red_though_the_pull_requests_runs_began_after_the_parent(made: Made) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, same_tree=False, own=(RED,), parent_at=PARENT_AT, started=AFTER_PARENT)
+    assert _ci_of(made, merged) == (ci_state.RED, "Actions failed: test")
+
+
 def test_a_workflow_whose_push_is_not_an_event_does_not_wait() -> None:
     from agent_platform.update._internal.gate import _triggers_on_push
     assert not _triggers_on_push("on:\n  pull_request:\njobs:\n  a:\n    steps:\n      - with:\n          push: true\n")

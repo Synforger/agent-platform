@@ -99,17 +99,25 @@ class Made:
             {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
 
     def ci_of_pull(self, number: int, merged_as: str, head: str, *runs: tuple[str, str, str | None],
-                   same_tree: bool = True, own: tuple[tuple[str, str, str | None], ...] = ()) -> None:
+                   same_tree: bool = True, own: tuple[tuple[str, str, str | None], ...] = (),
+                   parent_at: str | None = None, started: str | None = None) -> None:
         """Make GitHub say the commit `merged_as` was made by pull request `number`, whose head `head` has these check
         runs and the same tree as the commit unless `same_tree` is False. The commit has no run of its own, or the runs
-        `own`."""
+        `own`. With `parent_at` the commit has one parent (`<merged_as>-parent`) committed at that time; `started` is
+        when the head's runs began (a run given as a 4-tuple names its own time)."""
         self.ci(*own)
         for commit, tree in ((merged_as, "tree-a"), (head, "tree-a" if same_tree else "tree-b")):
             (self.ci_answer.parent / f"tree-{commit}.json").write_text(json.dumps({"tree": {"sha": tree}}))
+        if parent_at is not None:
+            parent = f"{merged_as}-parent"
+            (self.ci_answer.parent / f"tree-{merged_as}.json").write_text(json.dumps(
+                {"tree": {"sha": "tree-a" if same_tree else "tree-c"}, "parents": [{"sha": parent}]}))
+            (self.ci_answer.parent / f"tree-{parent}.json").write_text(json.dumps({"committer": {"date": parent_at}}))
         (self.ci_answer.parent / "pulls.json").write_text(json.dumps(
             [{"number": number, "merge_commit_sha": merged_as, "head": {"sha": head}}]))
         (self.ci_answer.parent / f"ci-{head}.json").write_text(json.dumps({"check_runs": [
-            {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
+            {"name": name, "status": status, "conclusion": conclusion, "started_at": at}
+            for name, status, conclusion, *rest in runs for at in [rest[0] if rest else started]]}))
 
     def held_back(self) -> dict | None:
         """What the update recorded as holding the tool back."""
