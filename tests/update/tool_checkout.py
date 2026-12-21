@@ -32,12 +32,14 @@ exit 0
 
 # A gh that logs its calls and answers: the pull requests of a commit from `pulls.json` (none when it is not there), the
 # check-runs of a commit from `ci-<commit>.json` when there is one, else from `ci.json` (an error when it is not there),
-# and the tree of a commit from `tree-<commit>.json` (an error when it is not there).
+# the tree of a commit from `tree-<commit>.json` and the check suite of an id from `suite-<id>.json` (an error when it
+# is not there).
 GH = r"""#!/bin/sh
 echo "$@" >> "{log}"
 case "$2" in
   */pulls) cat "{answers}/pulls.json" 2>/dev/null || echo "[]" ;;
   */git/commits/*) cat "{answers}/tree-${{2##*/}}.json" || exit 4 ;;
+  */check-suites/*) cat "{answers}/suite-${{2##*/}}.json" || exit 4 ;;
   *) commit=$(echo "$2" | sed 's#.*/commits/\([^/]*\)/.*#\1#')
      cat "{answers}/ci-$commit.json" 2>/dev/null || cat "{answer}" || exit 4 ;;
 esac
@@ -99,17 +101,34 @@ class Made:
             {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
 
     def ci_of_pull(self, number: int, merged_as: str, head: str, *runs: tuple[str, str, str | None],
-                   same_tree: bool = True, own: tuple[tuple[str, str, str | None], ...] = ()) -> None:
+                   same_tree: bool = True, own: tuple[tuple[str, str, str | None], ...] = (),
+                   parent_at: str | None = None, suite_at: str | None = None, started: str | None = None) -> None:
         """Make GitHub say the commit `merged_as` was made by pull request `number`, whose head `head` has these check
         runs and the same tree as the commit unless `same_tree` is False. The commit has no run of its own, or the runs
-        `own`."""
+        `own`. With `parent_at` the commit has one parent (`<merged_as>-parent`) committed at that time. The head's runs
+        belong to a check suite created at `suite_at` (a run given as a 4-tuple names the time of its own suite), and
+        began at `started`."""
         self.ci(*own)
         for commit, tree in ((merged_as, "tree-a"), (head, "tree-a" if same_tree else "tree-b")):
             (self.ci_answer.parent / f"tree-{commit}.json").write_text(json.dumps({"tree": {"sha": tree}}))
+        if parent_at is not None:
+            parent = f"{merged_as}-parent"
+            (self.ci_answer.parent / f"tree-{merged_as}.json").write_text(json.dumps(
+                {"tree": {"sha": "tree-a" if same_tree else "tree-c"}, "parents": [{"sha": parent}]}))
+            (self.ci_answer.parent / f"tree-{parent}.json").write_text(json.dumps({"committer": {"date": parent_at}}))
         (self.ci_answer.parent / "pulls.json").write_text(json.dumps(
             [{"number": number, "merge_commit_sha": merged_as, "head": {"sha": head}}]))
-        (self.ci_answer.parent / f"ci-{head}.json").write_text(json.dumps({"check_runs": [
-            {"name": name, "status": status, "conclusion": conclusion} for name, status, conclusion in runs]}))
+        suites: dict[str, int] = {}
+        check_runs = []
+        for name, status, conclusion, *rest in runs:
+            at = rest[0] if rest else suite_at
+            run = {"name": name, "status": status, "conclusion": conclusion, "started_at": started}
+            if at is not None:
+                run["check_suite"] = {"id": suites.setdefault(at, 100 + len(suites))}
+            check_runs.append(run)
+        for at, suite in suites.items():
+            (self.ci_answer.parent / f"suite-{suite}.json").write_text(json.dumps({"id": suite, "created_at": at}))
+        (self.ci_answer.parent / f"ci-{head}.json").write_text(json.dumps({"check_runs": check_runs}))
 
     def held_back(self) -> dict | None:
         """What the update recorded as holding the tool back."""

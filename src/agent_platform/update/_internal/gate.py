@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from agent_platform.core.platform import Platform
@@ -43,8 +44,9 @@ def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
 
     The commit's own runs decide when they have finished. While they are still running, or when there are none yet
     but its workflows run on a push, the answer is `success` if the commit is the one a pull request made with the
-    same tree as that pull request's head and every check run on the head is green: the merge changed nothing the
-    pull request did not already test, so the commit does not wait for the same checks again. A run of the commit
+    same tree as that pull request's head, or with every check run on the head created after the develop commit the
+    merge was made on, and every check run on the head is green: the merge changed nothing the pull request did not
+    already test, so the commit does not wait for the same checks again. A run of the commit
     that already failed is never overridden. Otherwise such a commit is `pending`, since a pull request's run may
     test only what that pull request touched and the push run tests everything.
 
@@ -90,8 +92,10 @@ def _pull_that_made(pulls: object, commit: str) -> dict | None:
 def _green_on_same_tree(gh: str, name: str, commit: str) -> str | None:
     """Why `commit` needs no run of its own, or None when it does.
 
-    It needs none when it was made by a pull request whose head has the same tree and every check run of that head
-    has finished green. Any question GitHub cannot answer counts as None, so the caller keeps waiting.
+    It needs none when it was made by a pull request whose head has every check run finished green, and the merge
+    changed nothing those runs did not test: either the commit has the same tree as the head, or the runs' suites were
+    created after the develop commit the merge was made on (its first parent) came to be (`_suites_after_parent`). Any question GitHub
+    cannot answer counts as None, so the caller keeps waiting.
     """
     pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
     made_it = None if error else _pull_that_made(pulls, commit)
@@ -101,18 +105,61 @@ def _green_on_same_tree(gh: str, name: str, commit: str) -> str | None:
     payload, error = _gh_json(gh, f"repos/{name}/commits/{head}/check-runs?per_page=100")
     if error or ci_state.summarize(payload)[0] != ci_state.GREEN:
         return None
-    commit_tree, head_tree = _tree_of(gh, name, commit), _tree_of(gh, name, head)
-    if commit_tree is None or commit_tree != head_tree:
+    made = _commit_of(gh, name, commit)
+    head_tree = ((_commit_of(gh, name, head) or {}).get("tree") or {}).get("sha")
+    commit_tree = ((made or {}).get("tree") or {}).get("sha")
+    if commit_tree is not None and commit_tree == head_tree:
+        return f"the tree of PR #{made_it['number']}, green on its head {head[:7]}"
+    parent = _first_parent_of(made)
+    parent_commit = None if parent is None else _commit_of(gh, name, parent)
+    if parent_commit is not None and _suites_after_parent(gh, name, payload, parent_commit):
+        return f"PR #{made_it['number']} green on its head {head[:7]}, run after develop's last move {parent[:7]}"
+    return None
+
+
+def _first_parent_of(commit: dict | None) -> str | None:
+    """The sha of the commit a merge commit was made on (its first parent), or None when it has none."""
+    parents = (commit or {}).get("parents")
+    if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict):
         return None
-    return f"the tree of PR #{made_it['number']}, green on its head {head[:7]}"
+    return parents[0].get("sha") or None
 
 
-def _tree_of(gh: str, name: str, commit: str) -> str | None:
-    """The tree (sha) of a commit as GitHub has it, or None when GitHub does not answer."""
+def _suites_after_parent(gh: str, name: str, check_runs: dict, parent: dict) -> bool:
+    """Whether every check suite of the check runs (a skipped run left out) was created after `parent` was committed.
+
+    A pull request's runs are on the merge of its head with develop as it was when the event that made their suite
+    came. Develop moves only by a merge, and GitHub stamps the committer time of the commit it makes then. So when the
+    earliest suite was created after the commit the merge was made on, develop did not move under those runs, and what
+    they tested is what the merge made. The suite's time is used, not the run's: a re-run starts a new run on the
+    merge of the first event, but its suite keeps the time of that event. A time that is missing or unreadable, a suite
+    GitHub does not answer for, or no run to look at, counts as False.
+    """
+    parent_at = _time_of((parent.get("committer") or {}).get("date"))
+    suites = {(run.get("check_suite") or {}).get("id") for run in check_runs.get("check_runs") or []
+              if run.get("conclusion") != "skipped"}
+    if parent_at is None or not suites or None in suites:
+        return False
+    created = []
+    for suite in sorted(suites):
+        payload, error = _gh_json(gh, f"repos/{name}/check-suites/{suite}")
+        created.append(None if error or not isinstance(payload, dict) else _time_of(payload.get("created_at")))
+    return None not in created and min(created) > parent_at
+
+
+def _time_of(stamp: object) -> datetime | None:
+    """A GitHub time (`2026-12-20T18:51:56Z`) as a moment, or None when it is not one."""
+    try:
+        moment = datetime.fromisoformat(stamp) if isinstance(stamp, str) else None
+    except ValueError:
+        return None
+    return moment if moment is not None and moment.tzinfo is not None else None
+
+
+def _commit_of(gh: str, name: str, commit: str) -> dict | None:
+    """A commit as GitHub has it (its tree, parents and committer), or None when GitHub does not answer."""
     payload, error = _gh_json(gh, f"repos/{name}/git/commits/{commit}")
-    if error or not isinstance(payload, dict):
-        return None
-    return (payload.get("tree") or {}).get("sha")
+    return payload if not error and isinstance(payload, dict) else None
 
 
 def newest_green(url: str, head: str, base: str, checkout: Path, *, gh: str) -> tuple[str, str] | None:
