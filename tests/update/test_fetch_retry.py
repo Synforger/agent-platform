@@ -16,6 +16,9 @@ from tool_checkout import Made, made  # noqa: F401  (the fixture)
 CONNECTION_STDERR = "ssh: connect to host github.com port 22: Operation timed out\nfatal: Could not read from remote repository.\n"
 LOGIN_STDERR = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
 
+REF_RACE_STDERR = ("error: cannot lock ref 'refs/remotes/origin/develop': is at 95557c94b43c but expected 3b9d8d2ac60a\n"
+                   " ! 3b9d8d2..95557c9  develop -> origin/develop  (unable to update local ref)\n")
+
 real_run = subprocess.run
 
 
@@ -65,6 +68,17 @@ def test_a_fetch_that_failed_on_the_connection_is_tried_once_more_and_the_run_sa
     assert re.fullmatch(r"retried tools/tool: fetch failed \(connection\) in \d+s, fetched again", lines[0])
     assert made.head(made.checkout) == made.head(made.upstream)
     assert made.record()["fetch_failures"] == 0
+
+
+def test_a_fetch_another_git_process_got_ahead_of_is_tried_once_more_and_the_head_is_taken_in_the_same_run(
+        made: Made, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    made.push({"backend/app.py": "a = 2\n"})
+    fake = FakeFetch([REF_RACE_STDERR, None])
+    monkeypatch.setattr(update.subprocess, "run", fake)
+    lines, failures = made.run()
+    assert failures == 0 and len(fake.environments) == 2
+    assert re.fullmatch(r"retried tools/tool: fetch failed \(ref-race\) in \d+s, fetched again", lines[0])
+    assert made.head(made.checkout) == made.head(made.upstream)
 
 
 def test_a_fetch_that_failed_on_the_login_is_not_tried_again(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:

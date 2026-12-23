@@ -232,6 +232,75 @@ def test_a_merge_commit_is_not_green_on_a_tree_github_does_not_answer_for(made: 
     assert _ci_of(made, merged)[0] == ci_state.PENDING
 
 
+class FakeClock:
+    """Stands in for gate's `time`: no second passes but the ones slept, and `on_sleep` is what GitHub does meanwhile."""
+
+    def __init__(self, on_sleep=lambda slept: None) -> None:  # type: ignore[no-untyped-def]
+        self.started = time.time()
+        self.slept: list[float] = []
+        self.on_sleep = on_sleep
+
+    def time(self) -> float:
+        return self.started + sum(self.slept)
+
+    def monotonic(self) -> float:
+        return sum(self.slept)
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.on_sleep(len(self.slept))
+
+
+def _new_heads_are_asked_again(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
+    """Put the age a new head is asked about again back to a minute, on the clock given."""
+    monkeypatch.setattr(gate, "NEW_HEAD_AGE_S", 60.0)
+    monkeypatch.setattr(gate, "time", clock)
+
+
+@pytest.mark.parametrize("own", [(RUNNING,), ()])
+@pytest.mark.parametrize("before", [[], "another merge commit"])
+def test_a_merge_github_does_not_know_yet_is_asked_about_again_and_taken_in_the_same_run(
+        made: Made, monkeypatch, own, before) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci_of_pull(176, merged, "a8f9815cafe", GREEN, own=own)
+    pulls = made.ci_answer.parent / "pulls.json"
+    caught_up = pulls.read_text()
+    pulls.write_text(json.dumps(before) if before == [] else caught_up.replace(merged, "0" * 40))
+    clock = FakeClock(lambda slept: pulls.write_text(caught_up) if slept == 3 else None)
+    _new_heads_are_asked_again(monkeypatch, clock)
+    lines, failures = made.run()
+    assert failures == 0 and made.head(made.checkout) == merged and made.held_back() is None
+    assert lines[0] == f"asked   tools/tool: about {merged[:7]} 4 times in 3s, waiting for GitHub to know the merge: success"
+    assert lines[1].startswith("pulled  tools/tool ")
+
+
+def test_a_merge_github_never_gets_to_know_is_held_once_the_head_is_a_minute_old_and_says_what_was_missing(
+        made: Made, monkeypatch) -> None:
+    merged = _merged_on_push_repo(made)
+    made.ci(RUNNING)
+    clock = FakeClock()
+    _new_heads_are_asked_again(monkeypatch, clock)
+    lines, failures = made.run()
+    assert failures == 0 and made.head(made.checkout) != merged and made.held_back()["why"] == "ci-pending"
+    assert 50 < sum(clock.slept) <= 60
+    assert lines[-1] == (f"held    tools/tool: {merged[:7]} not taken: Actions still running: test "
+                         "(GitHub names no pull request that made it; of this commit it lists none)")
+    clock.slept.append(60.0)
+    asked = len(clock.slept)
+    assert made.run() == ([], 0) and len(clock.slept) == asked
+
+
+@pytest.mark.parametrize("pull", [{"same_tree": False}, {"head_runs": (RUNNING,)}, {"own": (RED,)}])
+def test_an_answer_github_is_sure_of_is_not_asked_for_again(made: Made, monkeypatch, pull: dict) -> None:
+    merged = _merged_on_push_repo(made)
+    fields = {"own": (RUNNING,), **pull}
+    made.ci_of_pull(176, merged, "a8f9815cafe", *fields.pop("head_runs", (GREEN,)), **fields)
+    clock = FakeClock()
+    _new_heads_are_asked_again(monkeypatch, clock)
+    made.run()
+    assert made.head(made.checkout) != merged and clock.slept == []
+
+
 PARENT_AT = "2026-12-20T18:51:56Z"
 AFTER_PARENT = "2026-12-20T18:52:01Z"
 BEFORE_PARENT = "2026-12-20T18:51:30Z"

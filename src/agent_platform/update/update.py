@@ -85,7 +85,7 @@ class UpdateError(RuntimeError):
 
 
 class FetchError(UpdateError):
-    """Fetching a repository's branch failed; the next run tries again. `kind` says whether the connection or the login failed."""
+    """Fetching a repository's branch failed; the next run tries again. `kind` is one of fetch_errors.py."""
 
     def __init__(self, kind: str, message: str) -> None:
         super().__init__(message)
@@ -224,12 +224,20 @@ class _RepoRun:
 
 
 @dataclass(frozen=True)
+class _FailedTry:
+    """The first try of a fetch that a second one made good: what kind of failure it was, and its seconds."""
+
+    kind: str
+    seconds: float
+
+
+@dataclass(frozen=True)
 class _Fetched:
-    """What one repository's fetch came to, made on its own thread: its seconds, the seconds the first try took when a
+    """What one repository's fetch came to, made on its own thread: its seconds, the first try when that failed and a
     second one fetched, and the error when it failed."""
 
     seconds: float
-    first_try_s: float | None = None
+    failed_try: _FailedTry | None = None
     error: FetchError | None = None
 
 
@@ -310,10 +318,10 @@ def _fetch_timed(checkout: Path, branch: str) -> _Fetched:
     """`_fetch` with its seconds; a failed fetch is returned, not raised, to be told in the repository's turn."""
     started = time.monotonic()
     try:
-        first_try_s = _fetch(checkout, branch)
+        failed_try = _fetch(checkout, branch)
     except FetchError as error:
         return _Fetched(time.monotonic() - started, error=error)
-    return _Fetched(time.monotonic() - started, first_try_s)
+    return _Fetched(time.monotonic() - started, failed_try)
 
 
 def _new_head_times(platform: Platform, runs: list[_RepoRun]) -> dict[str, int]:
@@ -394,8 +402,9 @@ def _update_repo(manifest: Manifest, platform: Platform, run: _RepoRun, fetched:
     checkout = platform.repo_dir(repo)
     if fetched.error:
         raise fetched.error
-    if fetched.first_try_s is not None:
-        timeline.add([f"retried {repo.path}: fetch failed ({fetch_errors.CONNECTION}) in {fetched.first_try_s:.0f}s, fetched again"])
+    if fetched.failed_try is not None:
+        timeline.add([f"retried {repo.path}: fetch failed ({fetched.failed_try.kind}) in "
+                      f"{fetched.failed_try.seconds:.0f}s, fetched again"])
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = restartable(repo, manifest.services)
@@ -471,22 +480,27 @@ def _commit_to_take(platform: Platform, repo: RepoEntry, checkout: Path, head: s
         return None, []
     if repo.require_ci:
         with timeline.measure(repo.name, STAGE_GATE):
-            state, reason = gate.ci_of(repo.url, target, checkout, gh=gh)
+            answer = gate.ci_of_new_head(repo.url, target, checkout, gh=gh,
+                                         committed_at=float(_git(checkout, "log", "-1", "--format=%ct", target)))
+            state, reason = answer.state, answer.reason
             green = gate.newest_green(repo.url, target, head, checkout, gh=gh) if state == ci_state.PENDING else None
+        if answer.questions > 1:
+            notes = [f"asked   {repo.path}: about {target[:7]} {answer.questions} times in {answer.waited_s:.0f}s, "
+                     f"waiting for GitHub to know the merge: {state}"]
         if state == ci_state.PENDING:
             if green is None:
-                return None, _hold_back(repo, target, HELD_CI_PENDING, reason, entry, held_before, now)
+                return None, notes + _hold_back(repo, target, HELD_CI_PENDING, reason, entry, held_before, now)
             take, green_reason = green
             detail = f"{reason}; moved to the newest green commit {take[:7]} behind it ({green_reason})"
             entry["held_back"], _ = _held(HELD_CI_PENDING, target, detail, held_before, now)
-            notes = [f"partial {repo.path}: head {target[:7]} is still running, so moved to {take[:7]}, "
-                     f"the newest commit behind it with green Actions"]
+            notes += [f"partial {repo.path}: head {target[:7]} is still running, so moved to {take[:7]}, "
+                      f"the newest commit behind it with green Actions"]
             if _refused_before(held_before, take):
                 entry["held_back"] = held_before
                 return None, []
         elif state != ci_state.GREEN:
             why = HELD_CI_RED if state == ci_state.RED else HELD_CI_UNKNOWN
-            return None, _hold_back(repo, target, why, reason, entry, held_before, now)
+            return None, notes + _hold_back(repo, target, why, reason, entry, held_before, now)
     if repo.verify:
         costs: list[CommandCost] = []
         with timeline.measure(repo.name, STAGE_VERIFY):
@@ -613,24 +627,24 @@ def _waits() -> launchd.Waits:
     return launchd.Waits(stop_s=STOP_WAIT_S, start_s=START_WAIT_S, settle_s=SETTLE_S, look_s=LOOK_INTERVAL_S)
 
 
-def _fetch(checkout: Path, branch: str) -> float | None:
-    """Fetch the branch, once more at once when the first try failed on the connection; a failure that stays becomes a
-    FetchError that says whether the connection or the login failed.
+def _fetch(checkout: Path, branch: str) -> _FailedTry | None:
+    """Fetch the branch, once more at once when the first try failed on the connection, or because another git process
+    moved the same ref meanwhile; a failure that stays becomes a FetchError that says what kind it is.
 
-    Returns None, or the seconds the failed first try took when the second one fetched.
+    Returns None, or the failed first try when the second one fetched.
     """
     environment = _fetch_environment(checkout)
     started = time.monotonic()
     try:
         _fetch_once(checkout, branch, environment)
     except FetchError as error:
-        if error.kind != fetch_errors.CONNECTION:
+        if error.kind not in fetch_errors.WORTH_A_SECOND_TRY:
             raise
+        failed_try = _FailedTry(error.kind, time.monotonic() - started)
     else:
         return None
-    first_try_s = time.monotonic() - started
     _fetch_once(checkout, branch, environment)
-    return first_try_s
+    return failed_try
 
 
 def _fetch_once(checkout: Path, branch: str, environment: dict[str, str] | None) -> None:

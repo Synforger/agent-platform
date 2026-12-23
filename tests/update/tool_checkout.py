@@ -12,6 +12,7 @@ import pytest
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.update import record, update
+from agent_platform.update._internal import gate
 from conftest import git, remote
 
 # Logs every call. `bootout` takes the service out of its list and `bootstrap` puts it back; `print` answers not listed (113)
@@ -162,4 +163,6 @@ def made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Made:
     monkeypatch.setattr(update, "SETTLE_S", 0)
     monkeypatch.setattr(update, "START_WAIT_S", 0.2)
     monkeypatch.setattr(update, "LOOK_INTERVAL_S", 0.01)
+    # The commits of a test are always seconds old; a test of the asking again puts the age back.
+    monkeypatch.setattr(gate, "NEW_HEAD_AGE_S", 0)
     return Made(tmp_path)
