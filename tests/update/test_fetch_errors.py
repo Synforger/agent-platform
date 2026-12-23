@@ -28,7 +28,7 @@ and the repository exists."""
     ("fatal: unable to access 'https://x/': Could not resolve host: github.com", fetch_errors.CONNECTION),
     (REFUSED, fetch_errors.AUTHENTICATION),
     ("remote: Invalid username or password.\nfatal: Authentication failed for 'https://x/'", fetch_errors.AUTHENTICATION),
-    ("error: cannot lock ref 'refs/remotes/origin/develop': is at abc but expected def", fetch_errors.OTHER),
+    ("error: cannot lock ref 'refs/remotes/origin/develop': is at abc but expected def", fetch_errors.REF_RACE),
     ("fatal: '/x/nowhere.git' does not appear to be a git repository", fetch_errors.OTHER),
     ("fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights", fetch_errors.OTHER),
 ])

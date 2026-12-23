@@ -8,6 +8,8 @@ import re
 import shutil
 import signal
 import subprocess
+import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -32,11 +34,64 @@ ACTIVATE_TIMEOUT_S = 300
 # How many commits behind a running head are looked at for one whose Actions are green: merges that follow every ~10
 # minutes still leave an hour of heads to look through.
 GREEN_ANCESTOR_LOOKBACK = 10
+# For some seconds after a merge GitHub may not yet name the pull request that made the commit, and the next run is ten
+# minutes away. While the new head is younger than this it is asked about again, this often.
+NEW_HEAD_AGE_S = 60.0
+ASK_AGAIN_INTERVAL_S = 1.0
 WORKFLOWS = ".github/workflows"
 # The `on:` key of a workflow at the start of a line (YAML 1.1 reads a bare `on` as true, so some files quote it), and
 # an event under it that is `push`, as a key or as an item of its list.
 ON_KEY = re.compile(r"""^(?:on|"on"|'on')\s*:(?P<value>.*)$""")
 PUSH_EVENT = re.compile(r"^\s+(?:-\s*)?push\s*(?::|$)")
+
+
+@dataclass(frozen=True)
+class HeadAnswer:
+    """What GitHub came to say of a new head, how many times it was asked and the seconds from the first answer to the last."""
+
+    state: str
+    reason: str
+    questions: int
+    waited_s: float
+
+
+@dataclass(frozen=True)
+class _Judgement:
+    """One answer for a commit. `is_settled` is False when it rests on something GitHub did not answer, or did not know
+    yet, so that the same question a moment later may come out otherwise."""
+
+    state: str
+    reason: str
+    is_settled: bool = True
+
+
+@dataclass(frozen=True)
+class _PullRequestProof:
+    """Whether the pull request that made a commit already tested it: why it did (`green`), else why that cannot be said
+    (`missing`), and whether that can change by itself within seconds (`is_settled` False)."""
+
+    green: str | None = None
+    missing: str = ""
+    is_settled: bool = True
+
+
+def ci_of_new_head(url: str, commit: str, checkout: Path, *, gh: str, committed_at: float) -> HeadAnswer:
+    """`ci_of` for a head that may be seconds old: asked again while the answer rests on what GitHub does not know yet
+    and the commit (made at `committed_at`, seconds since the epoch) is younger than NEW_HEAD_AGE_S.
+
+    An answer GitHub is sure of ends it at once, a running one too, so only a merge GitHub has not caught up with waits.
+    """
+    judgement = _judge(url, commit, checkout, gh=gh)
+    first_answer_at = time.monotonic()
+    questions = 1
+    # The seconds left are taken once from the commit's own time and then counted on this machine's steady clock; a
+    # commit time ahead of this clock does not make the wait longer.
+    left_s = min(NEW_HEAD_AGE_S, NEW_HEAD_AGE_S - (time.time() - committed_at))
+    while not judgement.is_settled and time.monotonic() - first_answer_at + ASK_AGAIN_INTERVAL_S < left_s:
+        time.sleep(ASK_AGAIN_INTERVAL_S)
+        judgement = _judge(url, commit, checkout, gh=gh)
+        questions += 1
+    return HeadAnswer(judgement.state, judgement.reason, questions, time.monotonic() - first_answer_at)
 
 
 def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
@@ -53,35 +108,42 @@ def ci_of(url: str, commit: str, checkout: Path, *, gh: str) -> tuple[str, str]:
     A repository whose Actions run on pull requests only has no run on the commit a merge made; that commit is then
     judged by the runs on the head of the pull request that made it, as the agent's startup check does.
     """
+    judgement = _judge(url, commit, checkout, gh=gh)
+    return judgement.state, judgement.reason
+
+
+def _judge(url: str, commit: str, checkout: Path, *, gh: str) -> _Judgement:
+    """What `ci_of` says, with whether GitHub was sure of it. A commit that waits says why its pull request does not
+    already answer for it."""
     name = ci_state.slug(url)
     if name is None:
-        return ci_state.UNKNOWN, f"{url} is not a GitHub URL"
+        return _Judgement(ci_state.UNKNOWN, f"{url} is not a GitHub URL")
     payload, error = _gh_json(gh, f"repos/{name}/commits/{commit}/check-runs?per_page=100")
     if error:
-        return ci_state.UNKNOWN, error
-    if payload.get("check_runs"):
+        return _Judgement(ci_state.UNKNOWN, error, is_settled=False)
+    has_runs = bool(payload.get("check_runs"))
+    if has_runs:
         state, reason = ci_state.summarize(payload)
-        if state == ci_state.PENDING:
-            same_tree = _green_on_same_tree(gh, name, commit)
-            if same_tree:
-                return ci_state.GREEN, same_tree
-        return state, reason
-    if _runs_on_push(checkout, commit):
-        same_tree = _green_on_same_tree(gh, name, commit)
-        if same_tree:
-            return ci_state.GREEN, same_tree
-        return ci_state.PENDING, "no run on this commit yet, and its workflows run on a push: waiting for that run"
+        if state != ci_state.PENDING:
+            return _Judgement(state, reason)
+    if has_runs or _runs_on_push(checkout, commit):
+        proof = _proof_by_pull_request(gh, name, commit)
+        if proof.green:
+            return _Judgement(ci_state.GREEN, proof.green)
+        if not has_runs:
+            reason = "no run on this commit yet, and its workflows run on a push: waiting for that run"
+        return _Judgement(ci_state.PENDING, f"{reason} ({proof.missing})", proof.is_settled)
     pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
     if error:
-        return ci_state.UNKNOWN, error
+        return _Judgement(ci_state.UNKNOWN, error, is_settled=False)
     made_it = _pull_that_made(pulls, commit)
     if made_it is None:
-        return ci_state.summarize(payload)
+        return _Judgement(*ci_state.summarize(payload), is_settled=False)
     payload, error = _gh_json(gh, f"repos/{name}/commits/{made_it['head']['sha']}/check-runs?per_page=100")
     if error:
-        return ci_state.UNKNOWN, error
+        return _Judgement(ci_state.UNKNOWN, error, is_settled=False)
     state, reason = ci_state.summarize(payload)
-    return state, f"{reason} on PR #{made_it['number']}, which made this commit"
+    return _Judgement(state, f"{reason} on PR #{made_it['number']}, which made this commit")
 
 
 def _pull_that_made(pulls: object, commit: str) -> dict | None:
@@ -89,32 +151,42 @@ def _pull_that_made(pulls: object, commit: str) -> dict | None:
     return next((pull for pull in pulls or [] if pull.get("merge_commit_sha") == commit), None)
 
 
-def _green_on_same_tree(gh: str, name: str, commit: str) -> str | None:
-    """Why `commit` needs no run of its own, or None when it does.
+def _proof_by_pull_request(gh: str, name: str, commit: str) -> _PullRequestProof:
+    """Whether `commit` needs no run of its own, and why.
 
     It needs none when it was made by a pull request whose head has every check run finished green, and the merge
     changed nothing those runs did not test: either the commit has the same tree as the head, or the runs' suites were
     created after the develop commit the merge was made on (its first parent) came to be (`_suites_after_parent`). Any question GitHub
-    cannot answer counts as None, so the caller keeps waiting.
+    cannot answer leaves it without a proof, so the caller keeps waiting.
     """
     pulls, error = _gh_json(gh, f"repos/{name}/commits/{commit}/pulls")
-    made_it = None if error else _pull_that_made(pulls, commit)
+    if error:
+        return _PullRequestProof(missing=f"its pull request is not known: {error}", is_settled=False)
+    made_it = _pull_that_made(pulls, commit)
     if made_it is None:
-        return None
-    head = made_it["head"]["sha"]
+        named = ", ".join(f"#{pull.get('number')}" for pull in pulls or []) or "none"
+        return _PullRequestProof(missing=f"GitHub names no pull request that made it; of this commit it lists {named}",
+                                 is_settled=False)
+    number, head = made_it["number"], made_it["head"]["sha"]
     payload, error = _gh_json(gh, f"repos/{name}/commits/{head}/check-runs?per_page=100")
-    if error or ci_state.summarize(payload)[0] != ci_state.GREEN:
-        return None
+    if error:
+        return _PullRequestProof(missing=f"the runs of PR #{number} are not known: {error}", is_settled=False)
+    state, reason = ci_state.summarize(payload)
+    if state != ci_state.GREEN:
+        return _PullRequestProof(missing=f"PR #{number} is not green on its head {head[:7]}: {reason}")
     made = _commit_of(gh, name, commit)
     head_tree = ((_commit_of(gh, name, head) or {}).get("tree") or {}).get("sha")
     commit_tree = ((made or {}).get("tree") or {}).get("sha")
     if commit_tree is not None and commit_tree == head_tree:
-        return f"the tree of PR #{made_it['number']}, green on its head {head[:7]}"
+        return _PullRequestProof(green=f"the tree of PR #{number}, green on its head {head[:7]}")
     parent = _first_parent_of(made)
     parent_commit = None if parent is None else _commit_of(gh, name, parent)
     if parent_commit is not None and _suites_after_parent(gh, name, payload, parent_commit):
-        return f"PR #{made_it['number']} green on its head {head[:7]}, run after develop's last move {parent[:7]}"
-    return None
+        return _PullRequestProof(
+            green=f"PR #{number} green on its head {head[:7]}, run after develop's last move {parent[:7]}")
+    if commit_tree is None or head_tree is None:
+        return _PullRequestProof(missing=f"GitHub does not answer for the tree of it or of PR #{number}", is_settled=False)
+    return _PullRequestProof(missing=f"PR #{number} tested another tree, from before develop's last move")
 
 
 def _first_parent_of(commit: dict | None) -> str | None:
