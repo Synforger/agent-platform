@@ -451,7 +451,7 @@ def test_the_memory_guard_is_a_service_the_manifest_restarts_when_its_code_chang
 def test_the_activation_runs_after_the_environment_and_the_build_and_before_the_restart(made: Made) -> None:
     from agent_platform.update._internal import steps
     made.declare(activate=("true",), restart_on=("backend/",))
-    assert steps.steps_after(made.manifest.repos[0], ["backend/app.py"], has_services=True) == [
+    assert steps.steps_after(made.manifest.repos[0], ["backend/app.py"], services=list(made.manifest.services[:1])) == [
         "prepare", "activate", "restart"]
     assert steps.merged(["restart"], ["activate"]) == ["activate", "restart"]
 

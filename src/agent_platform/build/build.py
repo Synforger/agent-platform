@@ -33,6 +33,8 @@ def build(manifest: Manifest, platform: Platform, *, envs: bool = True) -> list[
     if envs:
         lines += sync_envs(manifest, platform, uv)
         lines += prepare_repos(manifest, platform)
+        lines += [prepare_service(manifest, platform, service) for service in manifest.services
+                  if service.prepare and not service.stopped]
     lines += build_launcher(platform)
     try:
         lines += stage(manifest, platform, uv)
@@ -103,6 +105,20 @@ def prepare_repo(manifest: Manifest, platform: Platform, repo: RepoEntry) -> str
         raise BuildError(f"prepare {repo.name}: {' '.join(repo.prepare)} exited {done.returncode}: "
                          f"{(done.stderr or done.stdout).strip()[-500:]}")
     return f"prepare {repo.path} ({' '.join(repo.prepare)})"
+
+
+def prepare_service(manifest: Manifest, platform: Platform, service: ServiceEntry) -> str:
+    """Run one service's `prepare` command in its tool's checkout, and return the line for it."""
+    checkout = next((platform.repo_dir(repo) for repo in manifest.repos if repo.name == service.tool), None)
+    if checkout is None:
+        raise BuildError(f"prepare {service.label}: no repository is named {service.tool}")
+    command = [platform.expand(word) for word in service.prepare]
+    done = subprocess.run(command, cwd=checkout, capture_output=True, text=True,
+                          env={**os.environ, "AGENT_PLATFORM_ROOT": str(platform.root)})
+    if done.returncode != 0:
+        raise BuildError(f"prepare {service.label}: {' '.join(command)} exited {done.returncode}: "
+                         f"{(done.stderr or done.stdout).strip()[-500:]}")
+    return f"prepare {service.label} ({' '.join(service.prepare)})"
 
 
 def build_launcher(platform: Platform) -> list[str]:

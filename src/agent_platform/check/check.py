@@ -261,7 +261,7 @@ def _tailscale(manifest: Manifest) -> list[str]:
 def _restart_on(manifest: Manifest) -> list[str]:
     """Auto-updated repositories whose resident services a merged change would never reach: they keep running and no
     `restart_on` names the paths whose change restarts them, so update pulls and builds but the old process stays."""
-    kept = {service.tool for service in manifest.services if service.keep_alive}
+    kept = {service.tool for service in manifest.services if service.keep_alive and not service.restarts_alone()}
     return [f"auto-updated repo restarts no service: {repo.path} (it has resident services and no restart_on; "
             f"declare the paths whose change restarts them)"
             for repo in manifest.repos if repo.auto_update and repo.name in kept and not repo.restart_on]

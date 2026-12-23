@@ -1,4 +1,5 @@
 """Build a platform from a made-up manifest and made-up remotes, then check it."""
+import dataclasses
 import json
 import os
 import plistlib
@@ -200,3 +201,16 @@ def test_a_service_that_declares_a_process_type_gets_it_and_an_unknown_one_is_re
     services.write_text(service + 'process_type = "Urgent"\n')
     with pytest.raises(build.BuildError, match=r"com.example.screen: process_type 'Urgent' is not one of"):
         build.build(load(manifest_dir, platform.root / "config/platform"), platform, envs=False)
+
+
+def test_build_runs_the_command_that_prepares_a_service(made_up: tuple[Path, Platform]) -> None:
+    manifest_dir, platform = made_up
+    declared = load(manifest_dir, platform.root / "config/platform")
+    service = dataclasses.replace(declared.services[0], restart_on=("engine/",),
+                                  prepare=("sh", "-c", 'pwd > "{root}/prepared-in.txt"'))
+    (platform.root / "tools/tool").mkdir(parents=True)
+    line = build.prepare_service(declared, platform, service)
+    assert line.startswith(f"prepare {service.label} (")
+    assert (platform.root / "prepared-in.txt").read_text().strip().endswith("/tools/tool")
+    with pytest.raises(build.BuildError, match=f"prepare {service.label}: false exited 1"):
+        build.prepare_service(declared, platform, dataclasses.replace(service, prepare=("false",)))

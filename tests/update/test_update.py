@@ -201,3 +201,46 @@ def test_a_service_that_will_not_leave_is_a_failure_and_nothing_is_loaded_over_i
     lines, failures = made.run()
     assert failures == 1 and "still loaded" in lines[-1]
     assert made.restarts() == [] and made.record()["owed"] == ["restart"]
+
+
+def _with_engine(made: Made, **fields) -> None:
+    """Give the made-up tool a second resident service that has its own `restart_on` and `prepare`."""
+    engine = dataclasses.replace(made.manifest.services[0], label="com.example.engine", restart_on=("engines/",), **fields)
+    made.manifest = dataclasses.replace(made.manifest, services=(*made.manifest.services, engine))
+
+
+def test_a_service_with_its_own_paths_is_left_running_by_a_change_of_the_tool(made: Made) -> None:
+    _with_engine(made)
+    made.push({"backend/app.py": "a = 2\n"})
+    assert made.run()[1] == 0
+    assert [call.rsplit("/", 1)[-1] for call in made.restarts()] == ["com.example.tool.plist"]
+
+
+def test_a_change_of_a_services_own_paths_prepares_it_in_the_checkout_and_restarts_only_it(made: Made) -> None:
+    _with_engine(made, prepare=("sh", "-c", 'cp engines/main.txt "{root}/compiled.txt"'))
+    made.push({"engines/main.txt": "new\n"})
+    lines, failures = made.run()
+    assert failures == 0 and lines[-1] == "restart com.example.engine"
+    assert (made.platform.root / "compiled.txt").read_text() == "new\n"
+    assert [call.rsplit("/", 1)[-1] for call in made.restarts()] == ["com.example.engine.plist"]
+
+
+def test_a_service_whose_prepare_fails_keeps_running_and_is_tried_again(made: Made) -> None:
+    _with_engine(made, prepare=("test", "-e", "{root}/compiler"))
+    made.push({"engines/main.txt": "new\n", "backend/app.py": "a = 2\n"})
+    lines, failures = made.run()
+    assert failures == 1 and "prepare com.example.engine" in lines[-1]
+    assert [call.rsplit("/", 1)[-1] for call in made.restarts()] == ["com.example.tool.plist"]
+    assert made.record()["owed"] == ["service:com.example.engine"]
+    (made.platform.root / "compiler").touch()
+    assert made.run()[1] == 0
+    assert made.record()["owed"] == [] and made.restarts()[-1].endswith("com.example.engine.plist")
+
+
+def test_a_step_owed_to_a_service_no_longer_declared_is_dropped(made: Made) -> None:
+    _with_engine(made, prepare=("false",))
+    made.push({"engines/main.txt": "new\n"})
+    assert made.run()[1] == 1
+    made.manifest = dataclasses.replace(made.manifest, services=made.manifest.services[:-1])
+    assert made.run() == ([], 0)
+    assert made.record()["owed"] == [] and made.restarts() == []

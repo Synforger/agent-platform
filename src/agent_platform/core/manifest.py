@@ -113,6 +113,11 @@ class ServiceEntry:
     # A command that exits 0 while the service is busy: a restart or a reload of its plist then waits for a later run.
     # Unset, the repository's own `hold_restart` (the repository named by `tool`) applies.
     hold_restart: tuple[str, ...] = ()
+    # The paths of the tool's checkout whose change restarts this service, for one that shares a checkout with another
+    # program. With them the repository's `restart_on` no longer restarts it. Unset, the repository's apply.
+    restart_on: tuple[str, ...] = ()
+    # A command run in the tool's checkout before such a restart (and by `platform build`), such as compiling the program.
+    prepare: tuple[str, ...] = ()
     # A reason: this machine keeps the service out of launchd on purpose. Nothing here loads or restarts it, and check
     # says the reason instead of naming it as down.
     stopped: str | None = None
@@ -123,8 +128,14 @@ class ServiceEntry:
     def __post_init__(self) -> None:
         if self.stopped is not None and not self.stopped.strip():
             raise ValueError(f"service {self.label}: stopped needs a reason, so that `platform check` can say why it is down")
+        if self.prepare and not self.restart_on:
+            raise ValueError(f"service {self.label}: prepare needs restart_on, the paths whose change runs it")
         for opening in self.tailscale:
             _check_opening(f"service {self.label}: tailscale", opening)
+
+    def restarts_alone(self) -> bool:
+        """Whether its own `restart_on` decides its restarts, and not its repository's."""
+        return bool(self.restart_on)
 
 
 @dataclass(frozen=True)
@@ -200,8 +211,8 @@ def _service(entry: dict, unknown: list[str]) -> ServiceEntry:
     # An opening keeps refusing a key it does not know: one left out would change what is open to the outside.
     openings = tuple(TailscaleOpening(**opening) for opening in entry.get("tailscale", ()))
     entry = _known(ServiceEntry, entry, f"service {entry.get('label')}", unknown)
-    return ServiceEntry(**{**entry, "program": tuple(entry["program"]),
-                           "hold_restart": tuple(entry.get("hold_restart", ())), "tailscale": openings})
+    lists = {key: tuple(entry.get(key, ())) for key in ("hold_restart", "restart_on", "prepare")}
+    return ServiceEntry(**{**entry, **lists, "program": tuple(entry["program"]), "tailscale": openings})
 
 
 def _outside_opening(entry: dict) -> OutsideOpening:
