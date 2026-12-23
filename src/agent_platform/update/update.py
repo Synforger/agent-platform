@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Callable
 
 from agent_platform._common import launchd
-from agent_platform.build.build import BuildError, prepare_repo, sync_env
+from agent_platform.build.build import BuildError, prepare_repo, prepare_service, sync_env
 from agent_platform.core.manifest import Manifest, RepoEntry, ServiceEntry
 from agent_platform.core.platform import Platform
 from agent_platform.update import (entry_points, lock as update_lock, log_rotation, record as update_record,
@@ -399,12 +399,11 @@ def _update_repo(manifest: Manifest, platform: Platform, run: _RepoRun, fetched:
     head = _git(checkout, "rev-parse", "HEAD")
     target = _git(checkout, "rev-parse", f"refs/remotes/origin/{repo.branch}")
     services = restartable(repo, manifest.services)
-    labels = [service.label for service in services]
     applied = _applied_base(checkout, entry["applied"], head)
     if applied != head:
         # Someone moved the checkout forward outside the update (a pull by hand): owe what that move needs.
         changed = _git(checkout, "diff", "--name-only", applied, head).splitlines()
-        owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
+        owed[:] = steps.merged(owed, steps.steps_after(repo, changed, services=services))
         timeline.add([f"caught  {repo.path} {applied[:7]}..{head[:7]} moved outside the update ({len(changed)} files)"])
     entry["applied"] = head
     owed_before = list(owed)
@@ -420,7 +419,7 @@ def _update_repo(manifest: Manifest, platform: Platform, run: _RepoRun, fetched:
             with timeline.measure(repo.name, STAGE_MOVE):
                 _git(checkout, "merge", "-q", "--ff-only", take)
                 changed = _git(checkout, "diff", "--name-only", head, take).splitlines()
-            owed[:] = steps.merged(owed, steps.steps_after(repo, changed, has_services=bool(labels)))
+            owed[:] = steps.merged(owed, steps.steps_after(repo, changed, services=services))
             timeline.add([f"pulled  {repo.path} {head[:7]}..{take[:7]} ({len(changed)} files)"])
             entry["applied"] = take
             came_from = head
@@ -428,7 +427,8 @@ def _update_repo(manifest: Manifest, platform: Platform, run: _RepoRun, fetched:
         # Someone brought the checkout to the commit whose activation failed: say whether it works now.
         owed[:] = steps.merged(owed, [steps.ACTIVATE])
     for step in list(owed):
-        hold = _holding(step, services, manifest, checkout, timeline, repo.name)
+        restarted = steps.restarted_by(step, services)
+        hold = _holding(restarted, manifest, checkout, timeline, repo.name)
         if hold:
             timeline.add([f"held    {repo.path}: restart waits while `{' '.join(hold)}` says busy"])
             break
@@ -437,8 +437,8 @@ def _update_repo(manifest: Manifest, platform: Platform, run: _RepoRun, fetched:
                 timeline.add(_activate(platform, repo, checkout, came_from, owed, owed_before, entry, held_before, now))
             else:
                 # A restart takes one service at a time, so that each service's line says its own seconds.
-                for stage_labels in ([[label] for label in labels] if step == steps.RESTART else [labels]):
-                    timeline.add(_run_step(manifest, platform, repo, step, stage_labels, launchctl=launchctl, uv=uv))
+                for service in restarted or [None]:
+                    timeline.add(_run_step(manifest, platform, repo, step, service, launchctl=launchctl, uv=uv))
         owed.remove(step)
 
 
@@ -533,13 +533,13 @@ def _activate(platform: Platform, repo: RepoEntry, checkout: Path, came_from: st
                       f"{'' if again is None else ' (activating that failed too)'}: {failure}")
 
 
-def _holding(step: str, services: list[ServiceEntry], manifest: Manifest, checkout: Path, timeline: Timeline,
+def _holding(services: list[ServiceEntry], manifest: Manifest, checkout: Path, timeline: Timeline,
              repo_name: str) -> tuple[str, ...]:
-    """The command that says a service the restart would take down is busy, or an empty tuple when none does.
+    """The command that says one of `services`, which a step would take down, is busy, or an empty tuple when none does.
 
     Asking runs the hold commands, which may take their time, so a restart's asking is a stage (`hold`) of `timeline`.
     """
-    if step != steps.RESTART:
+    if not services:
         return ()
     with timeline.measure(repo_name, STAGE_HOLD):
         for service in services:
@@ -549,23 +549,30 @@ def _holding(step: str, services: list[ServiceEntry], manifest: Manifest, checko
     return ()
 
 
-def _run_step(manifest: Manifest, platform: Platform, repo: RepoEntry, step: str, labels: list[str], *,
+def _run_step(manifest: Manifest, platform: Platform, repo: RepoEntry, step: str, service: ServiceEntry | None, *,
               launchctl: str, uv: str) -> list[str]:
-    """Run one step for one repository and return its lines."""
+    """Run one step for one repository and return its lines; `service` is the one a restart is for.
+
+    A restart left with no service (it was taken off the list while its restart was owed) has nothing to do.
+    """
+    lines = []
     try:
         if step == steps.SYNC_ENV:
             return [sync_env(manifest, platform, repo, uv)]
         if step == steps.PREPARE:
             return [prepare_repo(manifest, platform, repo)]
+        if service and service.prepare and step.startswith(steps.SERVICE_PREFIX):
+            lines.append(prepare_service(manifest, platform, service))
     except BuildError as error:
         raise UpdateError(str(error)) from error
     except OSError as error:
         raise UpdateError(f"{step} {repo.name}: {error}") from error
-    if step != steps.RESTART:
+    if step != steps.RESTART and not step.startswith(steps.SERVICE_PREFIX):
         raise UpdateError(f"{repo.name}: unknown step {step}")
-    for label in labels:
-        _restart(platform, launchctl, label)
-    return [f"restart {label}" for label in labels]
+    if service is None:
+        return lines
+    _restart(platform, launchctl, service.label)
+    return [*lines, f"restart {service.label}"]
 
 
 def _restart(platform: Platform, launchctl: str, label: str) -> None:

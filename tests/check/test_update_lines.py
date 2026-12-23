@@ -107,7 +107,8 @@ def test_an_auto_updated_repo_with_resident_services_and_no_restart_on_is_named(
              RepoEntry(name="timer", url="u", path="tools/timer", branch="main", auto_update=True),
              RepoEntry(name="ok", url="u", path="tools/ok", branch="main", auto_update=True, restart_on=("src/",)))
     manifest = Manifest(folders=(), roles=(), envs="envs", repos=repos, links=(), commands=(),
-                        services=(service, timer, dataclasses.replace(service, label="com.example.ok", tool="ok")))
+                        services=(service, timer, dataclasses.replace(service, label="com.example.ok", tool="ok"),
+                                  dataclasses.replace(service, label="com.example.own", tool="timer", restart_on=("x/",))))
     assert check._restart_on(manifest) == [
         "auto-updated repo restarts no service: tools/agent (it has resident services and no restart_on; "
         "declare the paths whose change restarts them)"]
