@@ -44,7 +44,7 @@ jobs:
     # check of its own, and one job, whose value is empty, keeps the name `gates`. An expression here would show as
     # written on a skipped run, since Actions evaluates `if` before the matrix and never evaluates the name then.
     name: gates
-    runs-on: macos-26-intel   # choice: ci_runner
+    runs-on: macos-latest   # choice: ci_runner
     timeout-minutes: 15
     strategy:
       fail-fast: false

@@ -1,7 +1,7 @@
 # template: 14365e63d8bcd84305168d02af590d848d0da2b1
 100755 81d32c48701eb982a36a3a1971455454ef4fca49 .githooks/pre-commit
 100644 3161141aa759d0d222905f37cd6819b1e9b5ceb2 .github/workflows/README.md
-100644 6e2025e7e610d501bb0b7fed6b6f668f3bb33e23 .github/workflows/ci.yml
+100644 797caab237b0e267307e73bd8ed995ee5f65ef54 .github/workflows/ci.yml
 100644 7a35d740464f062715852b69a4c7081e6ee93f08 .tooling/Taskfile.yml
 100644 1d462a3b13dcd05d1b2b82124b9122dce91cccc9 .tooling/generate/gen_third_party_notices.py
 100755 868c315d3d7a31f4e3e9b1164b794af6d135b36e .tooling/github/post-init-github-settings.sh
