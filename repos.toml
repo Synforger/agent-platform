@@ -57,7 +57,8 @@ hold_restart = ["pgrep", "-f", "^[^ ]*python[^ ]* -m backend\\.voice_call\\.work
 [[repo]]
 name = "guard-dispatcher"
 url = "git@github.com:Synforger/Pitch.git"
-path = "tools/guard-dispatcher"
+path = "tools/Pitch"
+moved_from = ["tools/guard-dispatcher"]
 branch = "develop"
 template = "personal-template"
 auto_update = true
